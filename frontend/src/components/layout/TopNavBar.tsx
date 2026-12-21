@@ -5,8 +5,7 @@ export type NavSectionId =
   | 'threat-activity'
   | 'recent-events'
   | 'ai-investigation'
-  | 'response-status'
-  | 'server-health';
+  | 'response-status';
 
 export type BackendConnectionState = 'connected' | 'reconnecting' | 'demo';
 
@@ -14,7 +13,6 @@ interface NavItem {
   id: NavSectionId;
   label: string;
   href: string;
-  planned?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -22,14 +20,14 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'threat-activity', label: 'Live Monitoring', href: '#threat-activity' },
   { id: 'recent-events', label: 'Incidents', href: '#incidents' },
   { id: 'ai-investigation', label: 'AI Investigation', href: '#ai-investigation' },
-  { id: 'response-status', label: 'Response Centre', href: '#response-status', planned: true },
-  { id: 'server-health', label: 'Server Health', href: '#server-health' },
+  { id: 'response-status', label: 'Response Centre', href: '#response-status' },
 ];
 
 const MOBILE_PAGE_ITEMS: { id: NavSectionId; label: string }[] = [
   { id: 'overview', label: 'Command Centre' },
   { id: 'recent-events', label: 'Incidents' },
   { id: 'ai-investigation', label: 'AI Investigation' },
+  { id: 'response-status', label: 'Response Centre' },
 ];
 
 interface TopNavBarProps {
@@ -134,19 +132,6 @@ export function TopNavBar({
         >
           {NAV_ITEMS.map((item) => {
             const isActive = activeSection === item.id;
-            if (item.planned) {
-              return (
-                <span
-                  key={item.id}
-                  aria-disabled="true"
-                  title="Response Centre (Planned in M4)"
-                  className="py-[29px] font-label text-label-lg whitespace-nowrap text-on-surface-muted/45 cursor-not-allowed select-none"
-                >
-                  {item.label}
-                </span>
-              );
-            }
-
             return (
               <a
                 key={item.id}

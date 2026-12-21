@@ -937,8 +937,9 @@ The VMware/Ubuntu environment and local monitoring foundation are implemented. T
 |---|---|---|---|
 | **M1** | Design tokens, Tailwind v4 `@theme`, typography, background artwork, and navigation shell | **Done (Approved)** | `pnpm lint` (0 errors, 0 warnings) & `pnpm build` (passed) |
 | **M2** | Command Centre sections (Security Overview, Abstract Cyber Network, Threat Activity, Compact Server Health, Recent Security Events) with isolated `DEMO DATA` | **Done (Approved)** | `pnpm lint` (0 errors, 0 warnings) & `pnpm build` (passed) |
-| **M3** | Incident Management & AI Investigation connected workspaces with isolated `DEMO DATA` | **Done (Awaiting Review)** | `pnpm lint` (0 errors, 0 warnings) & `pnpm build` (passed) |
-| **M4** | Response Centre (approval workflow, command dispatch status, independent verification) & FastAPI REST/WebSocket integration | **Pending review / backend** | Not started |
+| **M3** | Incident Management & AI Investigation connected workspaces with isolated `DEMO DATA` | **Done (Approved & Committed `2e94e62`)** | `pnpm lint` (0 errors, 0 warnings) & `pnpm build` (passed) |
+| **M4** | Response Centre (human approval/rejection UI, allowlisted policy boundaries) & Verification Centre (independent Linux state inspection UI) with honest disconnected backend boundary | **Done (Awaiting Review)** | `pnpm lint` (0 errors, 0 warnings) & `pnpm build` (passed) |
+| **M5** | Live FastAPI REST + WebSocket integration (replacing M2/M3 demo datasets and wiring M4 approval/verification endpoints) | **Pending review / backend** | Not started |
 
 ### Milestone Log
 
@@ -1027,9 +1028,57 @@ Implemented two connected product workspaces on top of the preserved M1/M2 found
 - `pnpm lint` (`oxlint`): **Passed** — `Found 0 warnings and 0 errors.` (`18 files`, `116 rules`).
 - `pnpm build` (`tsc -b && vite build`): **Passed** — `2287 modules transformed`, built in `904ms` (`dist/index.html` `1.05 kB`, `dist/assets/index-C0B4S9D9.css` `36.78 kB`, `dist/assets/index-KmtYYviI.js` `341.07 kB`).
 
-**Remaining integration requirements for Shrav (FastAPI & VM):**
-1. Provide documented FastAPI REST endpoints and dashboard WebSocket endpoint/protocol for server heartbeats, live SSH/audit events (with normalized UTC timestamps and preserved `event_id` / `audit_event_id`), `server_metrics`, incidents, AI investigation findings, human approval actions, and independent verification evidence.
-2. Confirm CORS and WebSocket origin configuration for local Vite development (`http://localhost:5173`) without direct VM or Supabase exposure in React.
+#### M4 — Response Centre & Independent Verification Centre (2026-12-21)
+
+**Implementation summary:**
+Implemented the M4 **Response & Verification Centre** and shared project knowledge (`AGENTS.md`) on top of the committed M1–M3 baseline (`2e94e62`), keeping all M1–M3 pages visually unchanged. No additional mocked operational records, fake approvals, synthetic execution results, or fabricated verification evidence were introduced; when FastAPI is disconnected, the UI renders an honest unavailable/disconnected state with disabled approval controls.
+
+**New components and files created:**
+- `AGENTS.md` *(created at repo root)* — Shared agent ruleset covering architecture, Rakesh/Shrav team responsibilities, tech stack, frontend conventions, backend boundaries, non-fabrication rules, allowlist/approval constraints, explainability/verification rules, and mandatory reading of `SentinelX_VM_Implementation_Handoff.md`.
+- `frontend/src/types/response.ts` *(created)* — Strongly typed frontend domain models for `ResponseRecommendation`, `ResponseApprovalStatus`, `AllowlistedActionPolicy`, `IndependentVerificationRecord`, `VerificationResultStatus` (`verified | failed | inconclusive`), `ResponseCentreSnapshot`, and `ApprovalDecisionPayload`.
+- `frontend/src/services/responseService.ts` *(created)* — Backend integration boundary (`fetchResponseCentreState`, `submitApprovalDecision`, `BackendUnavailableError`, and static guardrail definitions `ALLOWLISTED_ACTION_POLICIES`). Returns `{ backendConnected: false, recommendations: [], verifications: [] }` until FastAPI contracts are confirmed.
+- `frontend/src/components/response/ResponseApprovalSection.tsx` *(created)* — Controlled Response & Approval Queue rendering all 8 required operational/approval/expiry/rollback/execution fields, disabled `Approve Action` / `Reject Action` controls while disconnected, and predefined allowlisted action policy guardrails (prohibiting arbitrary AI shell commands).
+- `frontend/src/components/response/VerificationCentreSection.tsx` *(created)* — Independent Verification Centre displaying result-state definitions and filters (`All`, `Verified`, `Failed`, `Inconclusive`), the rule that command exit code `0` is never sufficient proof, and the 7-field inspection layout in an honest awaiting-integration state while disconnected.
+- `frontend/src/components/response/ResponseCentrePage.tsx` *(created)* — Page container with honest connectivity status (`Backend Disconnected · Awaiting FastAPI Contract`), sub-view tabs (`Combined View`, `Response Approvals`, `Verification Centre`), and composition of `ResponseApprovalSection` and `VerificationCentreSection`.
+
+**Modified files:**
+- `frontend/src/components/layout/TopNavBar.tsx` *(modified)* — Enabled `Response Centre` in desktop navigation and added `Response Centre` to the mobile navigation switcher.
+- `frontend/src/App.tsx` *(modified)* — Wired `@tanstack/react-query` (`useQuery` on `fetchResponseCentreState`) and page switching for `'response'` (`ResponseCentrePage`) while preserving M1–M3 views intact.
+
+**Technical decisions & non-fabrication guarantees:**
+- Kept presentation components decoupled from backend transport via `frontend/src/services/responseService.ts`.
+- Disabled approval/rejection buttons whenever `!backendConnected` and made `submitApprovalDecision` throw `BackendUnavailableError` so no local fake state transitions can occur.
+- Preserved M2 (`mockCommandCentre.ts`) and M3 (`mockIncidents.ts`) demonstration datasets strictly isolated and labeled `DEMO DATA`; they will **not** be promoted into production services.
+
+**Demo dataset replacement requirements (for M5 / live FastAPI wiring):**
+- `frontend/src/data/mockCommandCentre.ts` (`DEMO_SECURITY_POSTURE`, `DEMO_THREAT_RANGES`, `DEMO_SERVER_HEALTH`, `DEMO_SECURITY_EVENTS`) → replace via FastAPI REST + WebSocket feeds for live server heartbeats, `server_metrics`, SSH/audit event streams, and posture/incident counts.
+- `frontend/src/data/mockIncidents.ts` (`DEMO_INCIDENTS`) → replace via FastAPI REST endpoints returning real backend incidents, correlated `event_id` / `audit_event_id` timelines, and Gemini/Groq investigation outputs.
+- `frontend/src/services/responseService.ts` → wire `fetchResponseCentreState` and `submitApprovalDecision` only after Shrav confirms the exact FastAPI routes and schemas.
+
+**Proposed integration contracts requiring Shrav's confirmation (do not hardcode before confirmation):**
+1. **Response queue & approval API:** FastAPI endpoints to list pending/historical `ResponseRecommendation` items and submit operator `approve` / `reject` decisions with operator identity, timestamp, and optional reason.
+2. **Command execution & expiry tracking:** FastAPI/WebSocket events reporting `dispatched`, `executed`, `failed`, or `expired` states alongside TTL and rollback metadata.
+3. **Independent verification API:** FastAPI endpoints/events returning `IndependentVerificationRecord` (`verified | failed | inconclusive`, expected state, observed Linux state, read-only verification method, UTC timestamp, and observed command/firewall evidence).
+4. **Telemetry & incident APIs:** Confirmed REST + dashboard WebSocket contracts for servers/heartbeats, `server_metrics`, SSH/audit events, incidents, and AI investigations, plus CORS/WS origin allowance for `http://localhost:5173`.
+
+**Checks run after final M4 review corrections:**
+- Internal identifier scan (`frontend/index.html` and `frontend/src/`): **0** matches for internal teammate names or personal development-machine identifiers.
+- `pnpm lint` (`oxlint`): **Passed** — `Found 0 warnings and 0 errors.` (`23 files`, `116 rules`).
+- `pnpm build` (`tsc -b && vite build`): **Passed** — `2291 modules transformed`, built in `958ms` (`dist/index.html` `1.05 kB`, `dist/assets/index-0sRzj00H.css` `38.21 kB`, `dist/assets/index-YcYQeR0o.js` `378.43 kB`).
+- **Vite SSR & Guardrail Verification (`renderToStaticMarkup`):** **Passed** — confirmed `TopNavBar` excludes standalone `Server Health` and renders the 5 synchronized nav links (`#overview`, `#threat-activity`, `#incidents`, `#ai-investigation`, `#response-status`), `ResponseCentrePage` renders `"No response records available"` and `"Proposed Defensive Action Policies — Pending Backend Implementation"` alongside all 3 tab labels (`Combined View`, `Response Approvals`, `Verification Centre`), `Approve Action` / `Reject Action` buttons are `disabled` (`2` disabled buttons), all `4` verification result filter buttons (`All`, `Verified`, `Failed`, `Inconclusive`) are `disabled` when `verifications` is empty while the 3 outcome explanations remain visible, and `submitApprovalDecision` rejects with `BackendUnavailableError`.
+- **Automated browser check (`chrome_devtools` MCP):** Not completed because Chrome remote debugging was not active (`Could not find DevToolsActivePort ... ENOENT`). Live interactive browser click-through (Response Centre tab switching and URL hash transitions) remains for Rakesh's local browser review at `http://localhost:5173/`.
+
+#### M4 Review Corrections & Navigation Refinement (2026-12-21)
+
+- **Honest status wording:** Replaced `"0 fabricated records"` with `"No response records available"` in `ResponseCentrePage.tsx`, and updated `responseService.ts` / `ResponseApprovalSection.tsx` / `App.tsx` to explain that actual response and verification records will appear after FastAPI integration.
+- **Policy ownership clarity:** Renamed `"Allowlisted Action Policy Boundaries"` to `"Proposed Defensive Action Policies — Pending Backend Implementation"` in `ResponseApprovalSection.tsx` and clarified that command allowlisting and enforcement belong to FastAPI and the Ubuntu agent, not React.
+- **Verification filter gating:** Disabled `All`, `Verified`, `Failed`, and `Inconclusive` filter tabs in `VerificationCentreSection.tsx` (`disabled` + `aria-disabled`) while `verifications.length === 0`, keeping the 3 outcome definition cards visible as explanations.
+- **URL/hash synchronization:** Updated `App.tsx` (`resolveRouteFromHash`, `syncUrlHash` via `window.history.pushState`, and `hashchange` / `popstate` listeners) so transitions across Command Centre (`#overview`), Live Monitoring (`#threat-activity`), Incidents (`#incidents`), AI Investigation (`#ai-investigation`), and Response Centre (`#response-status`) always keep `window.location.hash` synchronized (e.g., Response Centre never remains at `#threat-activity`).
+- **Navigation refinement:** Removed the standalone `Server Health` item from `TopNavBar.tsx` while keeping `ServerHealthStrip` and its underlying types inside the Command Centre (`#server-health` section preserved). Clarified this navigation architecture in `AGENTS.md`.
+
+**Current limitations:**
+- FastAPI backend is not connected; Response Centre displays empty/unavailable operational states with disabled approval actions.
+- Automated headless/DevTools browser inspection was blocked by Chrome remote debugging not being enabled on the host.
 
 **Next development milestone:**
-- **M4** (pending Rakesh's visual review of M3 and FastAPI contract readiness): Build Response Centre (human approval controls, command execution status, and independent verification evidence) and connect React Query + WebSocket hooks to FastAPI.
+- **M5** (pending Rakesh's review of M4 and Shrav's confirmed FastAPI REST/WebSocket contracts): Connect React Query + WebSocket services to FastAPI, replace M2/M3 demo datasets with live backend responses, and test end-to-end Ubuntu VM → FastAPI → React approval and verification flows.

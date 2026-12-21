@@ -1,0 +1,33 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Node & frontend builds
+node_modules/
+dist/
+dist-ssr/
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Logs
+logs/
+*.log
+
+# Test & coverage artifacts
+coverage/
+.nyc_output/
+.pytest_cache/
+.coverage
+htmlcov/
+playwright-report/
+test-results/
+
+# OS metadata
+.DS_Store
+Thumbs.db

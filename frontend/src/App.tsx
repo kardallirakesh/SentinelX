@@ -1,5 +1,9 @@
-import { useState } from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from '@tanstack/react-query';
 import { BackgroundArtwork } from './components/layout/BackgroundArtwork';
 import {
   TopNavBar,
@@ -12,6 +16,7 @@ import { ServerHealthStrip } from './components/telemetry/ServerHealthStrip';
 import { RecentEventsPanel } from './components/events/RecentEventsPanel';
 import { IncidentManagementPage } from './components/incidents/IncidentManagementPage';
 import { AiInvestigationPage } from './components/investigation/AiInvestigationPage';
+import { ResponseCentrePage } from './components/response/ResponseCentrePage';
 import {
   DEMO_SECURITY_EVENTS,
   DEMO_SECURITY_POSTURE,
@@ -19,8 +24,60 @@ import {
   DEMO_THREAT_RANGES,
 } from './data/mockCommandCentre';
 import { DEMO_INCIDENTS } from './data/mockIncidents';
+import {
+  fetchResponseCentreState,
+  submitApprovalDecision,
+} from './services/responseService';
+import type {
+  ApprovalDecisionPayload,
+  ResponseCentreSnapshot,
+} from './types/response';
 
-type ActivePage = 'command-centre' | 'incidents' | 'investigation';
+type ActivePage = 'command-centre' | 'incidents' | 'investigation' | 'response';
+
+const HASH_BY_SECTION: Record<NavSectionId, string> = {
+  overview: '#overview',
+  'threat-activity': '#threat-activity',
+  'recent-events': '#incidents',
+  'ai-investigation': '#ai-investigation',
+  'response-status': '#response-status',
+};
+
+function resolveRouteFromHash(hash: string): {
+  page: ActivePage;
+  section: NavSectionId;
+} {
+  switch (hash) {
+    case '#threat-activity':
+      return { page: 'command-centre', section: 'threat-activity' };
+    case '#incidents':
+    case '#recent-events':
+      return { page: 'incidents', section: 'recent-events' };
+    case '#ai-investigation':
+      return { page: 'investigation', section: 'ai-investigation' };
+    case '#response-status':
+      return { page: 'response', section: 'response-status' };
+    default:
+      return { page: 'command-centre', section: 'overview' };
+  }
+}
+
+function syncUrlHash(section: NavSectionId) {
+  if (typeof window === 'undefined') return;
+  const targetHash = HASH_BY_SECTION[section];
+  if (window.location.hash !== targetHash) {
+    window.history.pushState(null, '', targetHash);
+  }
+}
+
+const DISCONNECTED_FALLBACK_SNAPSHOT: ResponseCentreSnapshot = {
+  backendConnected: false,
+  recommendations: [],
+  verifications: [],
+  lastSyncedAtUtc: null,
+  unavailableReason:
+    'FastAPI response and verification endpoints are not connected. Actual records will appear here after FastAPI integration.',
+};
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -32,17 +89,58 @@ const queryClient = new QueryClient({
 });
 
 /**
- * SentinelX application shell preserving the M2 Command Centre while connecting
- * M3 Incident Management and AI Investigation workspaces.
+ * SentinelX application shell preserving M1-M3 pages while integrating the M4
+ * Response & Verification Centre and synchronizing URL hash navigation.
  */
 function SentinelXShell() {
-  const [activePage, setActivePage] = useState<ActivePage>('command-centre');
-  const [activeSection, setActiveSection] = useState<NavSectionId>('overview');
+  const [initialRoute] = useState(() =>
+    typeof window !== 'undefined'
+      ? resolveRouteFromHash(window.location.hash)
+      : { page: 'command-centre' as ActivePage, section: 'overview' as NavSectionId },
+  );
+
+  const [activePage, setActivePage] = useState<ActivePage>(initialRoute.page);
+  const [activeSection, setActiveSection] = useState<NavSectionId>(
+    initialRoute.section,
+  );
   const [selectedIncidentId, setSelectedIncidentId] = useState<string>(
     DEMO_INCIDENTS[0].incidentId,
   );
 
-  const connectionState: BackendConnectionState = 'demo';
+  useEffect(() => {
+    const handleHashOrHistoryChange = () => {
+      const resolved = resolveRouteFromHash(window.location.hash);
+      setActivePage(resolved.page);
+      setActiveSection(resolved.section);
+
+      if (resolved.section === 'threat-activity') {
+        window.requestAnimationFrame(() => {
+          document
+            .getElementById('threat-activity')
+            ?.scrollIntoView({ behavior: 'smooth' });
+        });
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('hashchange', handleHashOrHistoryChange);
+    window.addEventListener('popstate', handleHashOrHistoryChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashOrHistoryChange);
+      window.removeEventListener('popstate', handleHashOrHistoryChange);
+    };
+  }, []);
+
+  const responseQuery = useQuery({
+    queryKey: ['response-centre-state'],
+    queryFn: fetchResponseCentreState,
+  });
+
+  const responseSnapshot =
+    responseQuery.data ?? DISCONNECTED_FALLBACK_SNAPSHOT;
+  const connectionState: BackendConnectionState =
+    responseSnapshot.backendConnected ? 'connected' : 'demo';
 
   const selectedIncident =
     DEMO_INCIDENTS.find((item) => item.incidentId === selectedIncidentId) ??
@@ -50,6 +148,7 @@ function SentinelXShell() {
 
   const handleSelectNav = (section: NavSectionId) => {
     setActiveSection(section);
+    syncUrlHash(section);
 
     if (section === 'recent-events') {
       setActivePage('incidents');
@@ -64,6 +163,8 @@ function SentinelXShell() {
     }
 
     if (section === 'response-status') {
+      setActivePage('response');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
@@ -90,13 +191,19 @@ function SentinelXShell() {
     setSelectedIncidentId(incidentId);
     setActivePage('investigation');
     setActiveSection('ai-investigation');
+    syncUrlHash('ai-investigation');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleBackToIncidents = () => {
     setActivePage('incidents');
     setActiveSection('recent-events');
+    syncUrlHash('recent-events');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSubmitDecision = (payload: ApprovalDecisionPayload) => {
+    void submitApprovalDecision(payload).catch(() => undefined);
   };
 
   return (
@@ -135,6 +242,14 @@ function SentinelXShell() {
               selectedIncident={selectedIncident}
               onSelectIncident={setSelectedIncidentId}
               onBackToIncidents={handleBackToIncidents}
+            />
+          )}
+
+          {activePage === 'response' && (
+            <ResponseCentrePage
+              snapshot={responseSnapshot}
+              isLoading={responseQuery.isLoading}
+              onSubmitDecision={handleSubmitDecision}
             />
           )}
         </main>
