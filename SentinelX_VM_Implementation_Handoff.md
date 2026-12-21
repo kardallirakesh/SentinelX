@@ -1082,3 +1082,151 @@ Implemented the M4 **Response & Verification Centre** and shared project knowled
 
 **Next development milestone:**
 - **M5** (pending Rakesh's review of M4 and Shrav's confirmed FastAPI REST/WebSocket contracts): Connect React Query + WebSocket services to FastAPI, replace M2/M3 demo datasets with live backend responses, and test end-to-end Ubuntu VM → FastAPI → React approval and verification flows.
+
+#### M5 Frontend Product Shell — Real-Data Boundary Rebuild (2026-12-21)
+
+**Implementation summary:**
+- Replaced the runtime hash-based demo shell with React Router routes for `/login`, `/dashboard`, `/agents`, `/servers`, `/servers/:id`, and `/profile`.
+- Added Supabase Auth provider and JWT-aware protected-route support. Supabase is not loaded unless public environment variables are configured.
+- Added a typed API client under `frontend/src/api/client.ts` and centralized backend contracts under `frontend/src/types/contracts.ts`.
+- Added authenticated dashboard WebSocket support with Live, Reconnecting, and Offline status and exponential reconnect backoff.
+- Removed mock datasets from runtime dashboard, incident, agent, server, and profile paths. No metrics, events, incidents, agent stages, server records, or verification outcomes are generated in the frontend.
+- Added the dashboard, multi-agent command centre, fleet/server detail, and profile experiences with loading, empty, offline, error, and “Not available yet” states.
+- Preserved the dark SOC design tokens and added reusable panel, button, severity badge, and empty-state components.
+
+#### M5 Agent Scan Workflow (2026-12-21)
+
+**Implementation summary:**
+- Added a server scan bar to the existing Agents page with OS and registered-server filters, a 5m/15m/1h time window, start/new scan actions, online-server validation, and status messaging.
+- Added the four-stage Detection, Investigation, Response, and Verification scan cards with backend-driven waiting/running/approval/completed/skipped/failed states, real elapsed time, expanding results, and reduced-motion scanning behavior.
+- Added typed scan contracts and scan API handling for `POST /api/v1/scans`, `GET /api/v1/scans/{scan_id}`, dashboard `scan.updated` / `agent.run` WebSocket updates, reload restoration, reconnect refetch, 404/409 handling, no-threat skipping, and response-action approval/rejection reuse.
+- Added no fake scan progress. WebSocket messages and restored API state are the only sources of card transitions.
+
+**Files changed for this milestone:**
+- `frontend/src/pages/AgentsPage.tsx`
+- `frontend/src/api/client.ts`
+- `frontend/src/types/contracts.ts`
+- `frontend/src/hooks/useDashboardSocket.ts`
+- `frontend/src/index.css`
+- `SentinelX_VM_Implementation_Handoff.md`
+
+**Checks:**
+- `npm run build`: **Passed** — strict TypeScript and Vite production build completed successfully.
+- Live FastAPI, WebSocket scan messages, and the scan endpoints were not available in this workspace and were not fabricated or live-tested.
+
+#### Backend & Integration Milestone (2026-12-21)
+
+**Implementation summary:**
+- Added a FastAPI application, SQLAlchemy async database models, REST routes, agent and dashboard WebSockets, SSH/audit detection, bounded AI investigation service, response policy, verification persistence, scan restoration endpoints, Docker Compose, and pytest coverage.
+- Added `/ws/agent` envelope validation, UTC timestamp normalization, `event_id` deduplication, SSH/Audit metric ingestion, heartbeat and inventory handling, ACKs after database commit, and real agent-command broadcast support.
+- Added an outbound Ubuntu agent implementation with persistent agent UUID, SQLite unsent-message queue, heartbeat, inventory, metrics, reconnecting WebSocket behavior, and a root-owned allowlisted firewall-helper stub.
+- Removed the frontend Supabase client dependency and login gate. Frontend API and WebSocket configuration now uses `VITE_API_URL` and `VITE_WS_URL`; Profile stores the operator name locally for approval audit payloads.
+- No live Supabase database, Gemini/Groq provider, VM agent connection, SSH attack, UFW execution or independent verification was available in this workspace. Those flows remain real-data integrations and are not represented by fabricated UI or test results.
+
+**Checks:**
+- Backend pytest: **4 passed**.
+- Frontend `npm run build`: **Passed** — strict TypeScript and Vite production build completed successfully.
+- Live backend health: **Passed** — `GET /api/v1/health` returned `{"status":"ok","database":"connected"}` using the local SQLite development fallback.
+
+#### Backend Folder Separation (2026-12-21)
+
+**Implementation summary:**
+- Moved the FastAPI application, database models, routes, detection, agents, orchestration, response, WebSocket, migrations, tests, requirements, Docker configuration, environment template, and backend runner into [backend/](/C:/Users/Shravani/Desktop/SentinelX/backend).
+- Updated Docker Compose to build from [backend/](/C:/Users/Shravani/Desktop/SentinelX/backend) and retained the backend's `app.main:app` Uvicorn entrypoint.
+- Kept the frontend API and WebSocket configuration unchanged at `VITE_API_URL=http://127.0.0.1:8000` and `VITE_WS_URL=ws://127.0.0.1:8000/ws/dashboard`.
+
+**Checks:**
+- Backend pytest from [backend/](/C:/Users/Shravani/Desktop/SentinelX/backend): **4 passed**.
+- Frontend `npm run build`: **Passed**.
+- Backend started from [backend/](/C:/Users/Shravani/Desktop/SentinelX/backend) and `GET /api/v1/health`: **Passed**.
+
+#### Frontend-Backend Connectivity Verification (2026-12-21)
+
+**Implementation summary:**
+- Added explicit frontend local defaults for `VITE_API_URL=http://127.0.0.1:8000` and `VITE_WS_URL=ws://127.0.0.1:8000/ws/dashboard`.
+- Restarted Vite explicitly on `127.0.0.1:5173` and retained the FastAPI listener on `127.0.0.1:8000`.
+- Updated the dashboard unavailable-state text to name the FastAPI base URL.
+
+**Checks:**
+- Frontend dashboard: `HTTP 200` from `http://127.0.0.1:5173/dashboard`.
+- Backend health: `{"status":"ok","database":"connected"}`.
+- Servers REST endpoint: reached successfully and returned `[]` because no agent is registered.
+- Dashboard summary REST endpoint: reached successfully and returned zero real counts.
+- CORS: frontend origin `http://127.0.0.1:5173` is allowed.
+- Dashboard WebSocket: a probe connected successfully to `ws://127.0.0.1:8000/ws/dashboard`.
+
+#### VMware Host API Configuration (2026-12-21)
+
+**Implementation summary:**
+- Updated the frontend API and WebSocket constants to `http://192.168.118.1:8000` and `ws://192.168.118.1:8000/ws/dashboard`.
+- Updated `.env.local`, `.env.example`, backend CORS origins, Docker bindings, and the root README accordingly.
+- Retained both the frontend environment-variable override and VMware-host fallback values.
+
+**Checks:**
+- Confirmed the host address `192.168.118.1` exists on VMware Network Adapter VMnet8.
+- Backend health through VMnet8: **Passed**.
+- CORS preflight for `http://127.0.0.1:5173`: **Passed**.
+- Dashboard WebSocket through `ws://192.168.118.1:8000/ws/dashboard`: **Passed**.
+- Frontend build: **Passed**.
+
+#### Agent Heartbeat Fix (2026-12-21)
+
+**Implementation summary:**
+- Updated `/ws/agent` `hello` handling to set `last_heartbeat` immediately and broadcast `server.status`.
+- Added 5-second server refetching and server-status WebSocket invalidation/refetch on the Agents page.
+- Updated server detail status calculation to use heartbeat age.
+- Updated the Ubuntu agent to report the real Linux distribution name and connected VMnet8 IP.
+
+**Current limitation:**
+- The screenshot server remains Offline until the Ubuntu agent actually connects to `/ws/agent` and sends `hello` or `heartbeat`. No fake heartbeat or online state is generated in the frontend.
+
+#### Ollama AI Provider Integration (2026-12-21)
+
+**Implementation summary:**
+- Added `OLLAMA_API_KEY`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL` to backend configuration and `.env.example`.
+- Updated the Investigation Agent to call Ollama through `/api/chat` and fall back to `/v1/chat/completions`.
+- Added optional bearer authorization for hosted Ollama-compatible endpoints.
+- Added JSON output parsing for plain and fenced model responses.
+- Added Ollama configuration details to `/api/v1/health` for provider/model visibility.
+
+**Secret handling:**
+- API credentials belong only in `backend/.env`.
+- No Ollama key is included in frontend environment variables or source.
+- Local Ollama normally leaves `OLLAMA_API_KEY` empty.
+
+**Checks:**
+- Backend pytest: **6 passed**.
+- Frontend build: **Passed**.
+- Python syntax check: **Passed**.
+- Live Ollama availability was not tested because a running Ollama model endpoint was not provided.
+
+#### Ordered Real Scan Pipeline (2026-12-21)
+
+**Implementation summary:**
+- Added [backend/app/orchestration/scan.py](/C:/Users/Shravani/Desktop/SentinelX/backend/app/orchestration/scan.py) to execute real windowed scans.
+- `POST /api/v1/scans` now starts a background scan task instead of creating an inert scan row.
+- The executor reads real events and metrics in the selected 5m/15m/60m window.
+- Runs Detection, Investigation, Response, and Verification stages sequentially through persisted progress and WebSocket `scan.updated` broadcasts.
+- Investigation uses the configured Ollama provider and bounded telemetry evidence.
+- Threat findings with a valid block target create a real proposed `ResponseAction`; protected targets and no-threat findings skip later stages.
+- Added cancellation guards and frontend handling for `scan.updated` payload envelopes.
+
+**Checks:**
+- Python scan/API syntax: **Passed**.
+- Backend pytest: **6 passed**.
+- Frontend production build: **Passed**.
+- Ollama response quality, VM heartbeat and live UFW verification require the real Ubuntu agent and Ollama service and were not fabricated.
+
+#### Scan Cancellation and Time Window (2026-12-21)
+
+**Implementation summary:**
+- Added `POST /api/v1/scans/{scan_id}/cancel` to cancel a real running scan record and broadcast `scan.updated`.
+- Added a Stop Scan button to the Agents page and stale active-scan cleanup after reload.
+- Cancelled the previously persisted running scan `b75ef6c8-2784-4d17-b005-4172ecd2312d`.
+
+**Time window meaning:**
+- 5m scans the last five minutes.
+- 15m scans the last fifteen minutes.
+- 1h scans the last sixty minutes.
+- It changes the backend scan window sent as `window_minutes`; it does not add fake progress or reduce server runtime.
+

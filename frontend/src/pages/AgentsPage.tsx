@@ -1,0 +1,1007 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { CheckCircle2, ChevronDown, ChevronRight, Circle, Radar, XCircle } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { ApiHttpError, ApiUnavailableError, apiRequest } from '../api/client';
+import { useAuth } from '../auth/AuthContext';
+import { Button, EmptyState, Panel, SeverityBadge } from '../components/common';
+import { useDashboardSocket } from '../hooks/useDashboardSocket';
+import type {
+  AgentRun,
+  Incident,
+  ResponseAction,
+  ScanAgentName,
+  ScanAgentProgress,
+  ScanProgress,
+  Server,
+} from '../types/contracts';
+
+const SCAN_AGENT_ORDER: ScanAgentName[] = [
+  'detection',
+  'investigation',
+  'response',
+  'verification',
+];
+
+const AGENT_META: Record<ScanAgentName, {
+  name: string;
+  role: string;
+  color: string;
+  description: string;
+}> = {
+  detection: {
+    name: 'Detection Agent',
+    role: 'The Lookout',
+    color: '#22D3EE',
+    description: "Checks the selected server's logs, processes, metrics and audit events.",
+  },
+  investigation: {
+    name: 'Investigation Agent',
+    role: 'The Detective',
+    color: '#A78BFA',
+    description: 'Summarizes evidence and reports severity and confidence.',
+  },
+  response: {
+    name: 'Response Agent',
+    role: 'The Bouncer',
+    color: '#FB923C',
+    description: 'Proposes an allowlisted defensive action.',
+  },
+  verification: {
+    name: 'Verification Agent',
+    role: 'The Proof Checker',
+    color: '#34D399',
+    description: 'Compares the expected state with observed firewall state.',
+  },
+};
+
+function payloadRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function elapsedLabel(startedAtUtc?: string): string {
+  if (!startedAtUtc) return '0s';
+  const elapsed = Date.now() - new Date(startedAtUtc).getTime();
+  if (!Number.isFinite(elapsed) || elapsed < 0) return '0s';
+  const seconds = Math.floor(elapsed / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+function ScanAgentCard({
+  agent,
+  expanded,
+  onExpand,
+  responseAction,
+  onApprove,
+  onReject,
+}: {
+  agent: ScanAgentProgress;
+  expanded: boolean;
+  onExpand: () => void;
+  responseAction: ResponseAction | null;
+  onApprove: (action: ResponseAction) => void;
+  onReject: (action: ResponseAction) => void;
+}) {
+  const [, setElapsedTick] = useState(0);
+
+  useEffect(() => {
+    if (agent.state !== 'running') return;
+    const interval = window.setInterval(() => setElapsedTick((value) => value + 1), 1000);
+    return () => window.clearInterval(interval);
+  }, [agent.state]);
+
+  const meta = AGENT_META[agent.name];
+  const isRunning = agent.state === 'running';
+  const isCompleted = agent.state === 'completed';
+  const canExpand = isCompleted || agent.state === 'failed';
+  const statusLabel = agent.state
+    .replace('_', ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const verificationRecord = payloadRecord(agent.result);
+  const verificationStatus = String(
+    verificationRecord?.status ??
+    verificationRecord?.verification_status ??
+    verificationRecord?.result ??
+    '',
+  ).toLowerCase();
+  const verificationLabel = verificationStatus === 'failed'
+    ? 'Failed'
+    : verificationStatus === 'unknown'
+      ? 'Unknown'
+      : verificationStatus === 'verified'
+        ? 'Verified'
+        : agent.state === 'failed'
+          ? 'Failed'
+          : 'Unknown';
+  const resultText = typeof agent.result === 'string'
+    ? agent.result
+    : agent.result == null
+      ? null
+      : JSON.stringify(agent.result);
+
+  return (
+    <section
+      className={`relative min-w-0 overflow-hidden rounded-[8px] border bg-[#0D1424] transition-[border-color,box-shadow] ${
+        isRunning ? 'scan-agent-running' : ''
+      }`}
+      style={{
+        borderColor: isRunning ? meta.color : '#1F2B45',
+        boxShadow: isRunning ? `0 0 18px ${meta.color}33` : undefined,
+      }}
+    >
+      {isRunning && (
+        <div className="scan-line pointer-events-none absolute inset-y-0 w-px opacity-70" style={{ backgroundColor: meta.color }} aria-hidden="true" />
+      )}
+      <button
+        type="button"
+        onClick={canExpand ? onExpand : undefined}
+        disabled={!canExpand}
+        aria-expanded={canExpand ? expanded : undefined}
+        className="w-full p-4 text-left disabled:cursor-default"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
+          {isCompleted ? (
+            <CheckCircle2 className="h-4 w-4 text-[#34D399]" aria-label="Completed" />
+          ) : agent.state === 'failed' ? (
+            <XCircle className="h-4 w-4 text-[#F43F5E]" aria-label="Failed" />
+          ) : expanded ? (
+            <ChevronDown className="h-4 w-4 text-[#8B98AD]" />
+          ) : (
+            <ChevronRight className="h-4 w-4 text-[#8B98AD]" />
+          )}
+        </div>
+        <h3 className="mt-3 font-semibold">{meta.name}</h3>
+        <p className="mt-0.5 text-xs" style={{ color: meta.color }}>{meta.role}</p>
+        <p className="mt-3 min-h-10 text-xs text-[#8B98AD]">{meta.description}</p>
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#1F2B45] pt-3">
+          <span className="text-xs text-[#8B98AD]">{statusLabel}</span>
+          {isRunning && (
+            <span className="font-mono text-xs" style={{ color: meta.color }}>
+              {elapsedLabel(agent.startedAtUtc)}
+            </span>
+          )}
+        </div>
+        {isRunning && agent.currentStep && (
+          <p className="mt-2 truncate font-mono text-[11px] text-[#8B98AD]">{agent.currentStep}</p>
+        )}
+        {isCompleted && resultText && (
+          <p className="mt-2 line-clamp-2 text-xs text-[#E6EDF7]">{resultText}</p>
+        )}
+        {agent.state === 'skipped' && (
+          <p className="mt-2 text-xs text-[#8B98AD]">Skipped</p>
+        )}
+      </button>
+
+      {agent.name === 'response' && agent.state === 'needs_approval' && responseAction && (
+        <div className="border-t border-[#1F2B45] p-4">
+          <dl className="space-y-2 text-xs">
+            <div><dt className="text-[#8B98AD]">Target IP</dt><dd className="mt-0.5 font-mono">{responseAction.sourceIp}</dd></div>
+            <div><dt className="text-[#8B98AD]">Proposed action</dt><dd className="mt-0.5">{responseAction.proposedRule}</dd></div>
+          </dl>
+          <div className="mt-3 flex gap-2">
+            <Button variant="approve" onClick={() => onApprove(responseAction)}>Approve</Button>
+            <Button variant="danger" onClick={() => onReject(responseAction)}>Reject</Button>
+          </div>
+        </div>
+      )}
+
+      {expanded && canExpand && (
+        <div className="border-t border-[#1F2B45] p-4">
+          {agent.error ? (
+            <p className="text-sm text-[#F43F5E]">{agent.error}</p>
+          ) : agent.result == null ? (
+            <p className="text-sm text-[#8B98AD]">No result details reported.</p>
+          ) : (
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs text-[#8B98AD]">
+              {resultText}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {agent.name === 'verification' && (agent.state === 'completed' || agent.state === 'failed') && (
+        <div className="border-t border-[#1F2B45] px-4 py-3 text-xs">
+          <span className="text-[#8B98AD]">Verification: </span>
+          <span className={
+            verificationLabel === 'Verified'
+              ? 'text-[#34D399]'
+              : verificationLabel === 'Failed'
+                ? 'text-[#F43F5E]'
+                : 'text-[#FBBF24]'
+          }>
+            {verificationLabel}
+          </span>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function AgentsPage() {
+  const { accessToken } = useAuth();
+  const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const [selectedIncident, setSelectedIncident] = useState(searchParams.get('incident') ?? '');
+  const [history, setHistory] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<ResponseAction | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [osChoice, setOsChoice] = useState('All');
+  const [selectedServerId, setSelectedServerId] = useState('');
+  const [windowMinutes, setWindowMinutes] = useState<5 | 15 | 60>(15);
+  const [scanId, setScanId] = useState<string | null>(null);
+  const [scanRunning, setScanRunning] = useState(false);
+  const [scanEnded, setScanEnded] = useState(false);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [expandedScanAgents, setExpandedScanAgents] = useState<Set<ScanAgentName>>(new Set());
+  const [responseAction, setResponseAction] = useState<ResponseAction | null>(null);
+  const pendingSocketUpdates = useRef<unknown[]>([]);
+  const socketUpdateTimer = useRef<number | null>(null);
+  const { status: socketStatus, lastPayload } = useDashboardSocket(accessToken);
+
+  const initialWaitingAgents = useMemo<ScanAgentProgress[]>(
+    () => SCAN_AGENT_ORDER.map((name) => ({ name, state: 'waiting' })),
+    [],
+  );
+
+  const incidentsQuery = useQuery({
+    queryKey: ['incidents', accessToken],
+    queryFn: () => apiRequest<{ items: Incident[] }>('/incidents?page=1&pageSize=100', accessToken),
+  });
+  const runsQuery = useQuery({
+    queryKey: ['agent-runs', accessToken, selectedIncident],
+    queryFn: () => apiRequest<{ items: AgentRun[] }>(`/agents/runs${selectedIncident ? `?incidentId=${encodeURIComponent(selectedIncident)}` : ''}`, accessToken),
+  });
+  const actionsQuery = useQuery({
+    queryKey: ['response-actions', accessToken, selectedIncident],
+    queryFn: () => apiRequest<{ items: ResponseAction[] }>(`/response-actions${selectedIncident ? `?incidentId=${encodeURIComponent(selectedIncident)}` : ''}`, accessToken),
+  });
+  const serversQuery = useQuery({
+    queryKey: ['servers', accessToken],
+    queryFn: () => apiRequest<Server[]>('/servers', accessToken),
+    refetchInterval: 5000,
+  });
+  const aiTestQuery = useQuery({
+    queryKey: ['ai-provider-test'],
+    queryFn: () => apiRequest<{
+      configured: boolean;
+      provider: string;
+      model: string;
+      available?: boolean;
+      result?: unknown;
+      error?: string;
+    }>('/ai/test', accessToken, { method: 'POST' }),
+    retry: false,
+  });
+  const aiProviderError: string =
+    typeof aiTestQuery.data?.error === 'string'
+      ? aiTestQuery.data.error
+      : 'Ollama could not answer.';
+  const aiProviderModel: string =
+    typeof aiTestQuery.data?.model === 'string'
+      ? aiTestQuery.data.model
+      : 'configured model';
+
+  const incidents = incidentsQuery.data?.items ?? [];
+  const activeIncident = incidents.find((incident) => incident.id === selectedIncident);
+  const runs = runsQuery.data?.items ?? [];
+  const actions = actionsQuery.data?.items ?? [];
+  const servers = serversQuery.data ?? [];
+  const run = runs[0];
+
+  const osNames = useMemo(
+    () => Array.from(new Set(
+      servers
+        .map((server) => server.osName?.trim())
+        .filter((name): name is string => Boolean(name)),
+    )),
+    [servers],
+  );
+  const filteredServers = useMemo(
+    () => osChoice === 'All'
+      ? servers
+      : servers.filter((server) => server.osName === osChoice),
+    [osChoice, servers],
+  );
+  const selectedServer = servers.find((server) => server.id === selectedServerId);
+
+  useEffect(() => {
+    if (!selectedServerId) return;
+    if (!filteredServers.some((server) => server.id === selectedServerId)) {
+      setSelectedServerId('');
+    }
+  }, [filteredServers, selectedServerId]);
+
+  useEffect(() => {
+    const savedScanId = window.localStorage.getItem('sentinelx:active-scan-id');
+    if (!savedScanId) return;
+    setScanId(savedScanId);
+    void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(savedScanId)}`, accessToken)
+      .then((savedScan) => {
+        setScanProgress(savedScan);
+        setScanRunning(savedScan.status === 'running');
+        setScanEnded(savedScan.status !== 'running');
+        if (savedScan.status !== 'running') {
+          window.localStorage.removeItem('sentinelx:active-scan-id');
+        }
+      })
+      .catch((error) => {
+        if (error instanceof ApiUnavailableError) setScanNotice('Scan service not available');
+        else setScanNotice(error instanceof Error ? error.message : 'The scan could not be restored.');
+        window.localStorage.removeItem('sentinelx:active-scan-id');
+      });
+  }, [accessToken]);
+
+  useEffect(() => {
+    if (socketStatus !== 'reconnecting' || !scanId) return;
+    setScanNotice('Reconnecting');
+    void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanId)}`, accessToken)
+      .then((savedScan) => {
+        setScanProgress(savedScan);
+        setScanRunning(savedScan.status === 'running');
+        setScanEnded(savedScan.status !== 'running');
+        if (savedScan.status !== 'running') {
+          window.localStorage.removeItem('sentinelx:active-scan-id');
+        }
+      })
+      .catch((error) => {
+        setScanNotice(error instanceof Error ? error.message : 'The scan could not be refreshed.');
+      });
+  }, [socketStatus, scanId, accessToken]);
+
+  const applySocketUpdate = (value: unknown) => {
+    const payload = payloadRecord(value);
+    if (!payload) return;
+    const messageType = String(payload.type ?? payload.event_type ?? payload.event ?? '');
+    if (messageType !== 'scan.updated' && messageType !== 'agent.run') return;
+
+    const nestedPayload =
+      payloadRecord(payload.payload) ??
+      payloadRecord(payload.data) ??
+      payload;
+    const incomingScanId = String(
+      nestedPayload.scan_id ?? nestedPayload.scanId ?? payload.scan_id ?? payload.scanId ?? '',
+    );
+    if (!incomingScanId || (scanId && incomingScanId !== scanId)) return;
+
+    if (messageType === 'scan.updated') {
+      const scanStatus = String(nestedPayload.status ?? 'running');
+      setScanRunning(scanStatus === 'running');
+      setScanEnded(scanStatus !== 'running');
+
+      setScanProgress((current) => {
+        const agents = initialWaitingAgents.map((waiting) =>
+          current?.agents.find((agent) => agent.name === waiting.name) ?? waiting,
+        );
+        const incomingAgents = Array.isArray(nestedPayload.agents)
+          ? nestedPayload.agents as unknown[]
+          : [];
+
+        const mappedUpdates = incomingAgents.map((incoming): ScanAgentProgress | null => {
+          const record = payloadRecord(incoming);
+          if (!record) return null;
+          const rawName = String(record.name ?? record.agent_name ?? record.agent ?? '');
+          const name = rawName.toLowerCase() as ScanAgentName;
+          if (!SCAN_AGENT_ORDER.includes(name)) return null;
+          const rawState = String(record.state ?? record.status ?? 'waiting').toLowerCase();
+          let state: ScanAgentProgress['state'];
+          if (rawState === 'needs_approval' || rawState === 'waiting_for_approval') state = 'needs_approval';
+          else if (rawState === 'running') state = 'running';
+          else if (rawState === 'completed' || rawState === 'verified') state = 'completed';
+          else if (rawState === 'skipped') state = 'skipped';
+          else if (rawState === 'failed') state = 'failed';
+          else state = 'waiting';
+          return {
+            name,
+            state,
+            currentStep: typeof record.current_step === 'string'
+              ? record.current_step
+              : typeof record.currentStep === 'string'
+                ? record.currentStep
+                : undefined,
+            startedAtUtc: typeof record.started_at === 'string'
+              ? record.started_at
+              : typeof record.startedAtUtc === 'string'
+                ? record.startedAtUtc
+                : undefined,
+            endedAtUtc: typeof record.ended_at === 'string'
+              ? record.ended_at
+              : typeof record.endedAtUtc === 'string'
+                ? record.endedAtUtc
+                : undefined,
+            result: record.result,
+            error: typeof record.error === 'string' ? record.error : undefined,
+            responseActionId: typeof record.response_action_id === 'string'
+              ? record.response_action_id
+              : typeof record.responseActionId === 'string'
+                ? record.responseActionId
+                : undefined,
+          };
+        }).filter((agent): agent is ScanAgentProgress => agent !== null);
+
+        let activeIndex = agents.findIndex((agent) =>
+          agent.state === 'waiting' || agent.state === 'running' || agent.state === 'needs_approval',
+        );
+        if (activeIndex < 0) activeIndex = agents.length - 1;
+
+        for (const update of mappedUpdates) {
+          const updateIndex = SCAN_AGENT_ORDER.indexOf(update.name);
+          if (updateIndex > activeIndex) continue;
+          agents[updateIndex] = update;
+
+          if (update.state === 'completed' || update.state === 'failed' || update.state === 'skipped') {
+            activeIndex = SCAN_AGENT_ORDER.findIndex((_name, index) => {
+              if (index <= updateIndex) return false;
+              const agent = agents[index];
+              return agent.state === 'waiting';
+            });
+            if (activeIndex < 0) activeIndex = agents.length;
+          }
+        }
+
+        const noThreatDetected = nestedPayload.no_threat_detected === true ||
+          nestedPayload.noThreatDetected === true ||
+          nestedPayload.threat_detected === false ||
+          nestedPayload.threatDetected === false;
+        if (noThreatDetected) {
+          for (let index = 0; index < agents.length; index += 1) {
+            if (index > 0 && agents[index].state === 'waiting') {
+              agents[index] = { ...agents[index], state: 'skipped' };
+            }
+          }
+        }
+
+        return {
+          scanId: incomingScanId,
+          serverId: typeof nestedPayload.server_id === 'string'
+            ? nestedPayload.server_id
+            : typeof nestedPayload.serverId === 'string'
+              ? nestedPayload.serverId
+              : current?.serverId ?? '',
+          windowMinutes: (typeof nestedPayload.window_minutes === 'number'
+            ? nestedPayload.window_minutes
+            : typeof nestedPayload.windowMinutes === 'number'
+              ? nestedPayload.windowMinutes
+              : current?.windowMinutes ?? windowMinutes) as ScanProgress['windowMinutes'],
+          status: scanStatus === 'failed' ? 'failed' : scanStatus === 'completed' ? 'completed' : 'running',
+          threatDetected: typeof nestedPayload.threat_detected === 'boolean'
+            ? nestedPayload.threat_detected
+            : typeof nestedPayload.threatDetected === 'boolean'
+              ? nestedPayload.threatDetected
+              : current?.threatDetected,
+          noThreatDetected,
+          agents,
+          updatedAtUtc: typeof nestedPayload.updated_at === 'string'
+            ? nestedPayload.updated_at
+            : typeof nestedPayload.updatedAtUtc === 'string'
+              ? nestedPayload.updatedAtUtc
+              : current?.updatedAtUtc,
+        };
+      });
+      return;
+    }
+
+    const rawAgentName = String(
+      nestedPayload.agent_name ?? nestedPayload.agentName ?? nestedPayload.agent ?? nestedPayload.name ?? '',
+    ).toLowerCase();
+    if (!SCAN_AGENT_ORDER.includes(rawAgentName as ScanAgentName)) return;
+    const agentName = rawAgentName as ScanAgentName;
+    const rawState = String(nestedPayload.state ?? nestedPayload.status ?? 'running').toLowerCase();
+    let state: ScanAgentProgress['state'];
+    if (rawState === 'needs_approval' || rawState === 'waiting_for_approval') state = 'needs_approval';
+    else if (rawState === 'running') state = 'running';
+    else if (rawState === 'completed' || rawState === 'verified') state = 'completed';
+    else if (rawState === 'skipped') state = 'skipped';
+    else if (rawState === 'failed') state = 'failed';
+    else state = 'waiting';
+
+    setScanProgress((current) => {
+      const agents = initialWaitingAgents.map((waiting) =>
+        current?.agents.find((agent) => agent.name === waiting.name) ?? waiting,
+      );
+      const agentIndex = SCAN_AGENT_ORDER.indexOf(agentName);
+      let activeIndex = agents.findIndex((agent) =>
+        agent.state === 'waiting' || agent.state === 'running' || agent.state === 'needs_approval',
+      );
+      if (activeIndex < 0) activeIndex = 0;
+      if (agentIndex > activeIndex) return current;
+
+      agents[agentIndex] = {
+        name: agentName,
+        state,
+        currentStep: typeof nestedPayload.current_step === 'string'
+          ? nestedPayload.current_step
+          : typeof nestedPayload.currentStep === 'string'
+            ? nestedPayload.currentStep
+            : undefined,
+        startedAtUtc: typeof nestedPayload.started_at === 'string'
+          ? nestedPayload.started_at
+          : typeof nestedPayload.startedAtUtc === 'string'
+            ? nestedPayload.startedAtUtc
+            : agents[agentIndex].startedAtUtc,
+        endedAtUtc: typeof nestedPayload.ended_at === 'string'
+          ? nestedPayload.ended_at
+          : typeof nestedPayload.endedAtUtc === 'string'
+            ? nestedPayload.endedAtUtc
+            : undefined,
+        result: nestedPayload.result,
+        error: typeof nestedPayload.error === 'string' ? nestedPayload.error : undefined,
+        responseActionId: typeof nestedPayload.response_action_id === 'string'
+          ? nestedPayload.response_action_id
+          : typeof nestedPayload.responseActionId === 'string'
+            ? nestedPayload.responseActionId
+            : undefined,
+      };
+
+      if (nestedPayload.no_threat_detected === true || nestedPayload.noThreatDetected === true) {
+        for (let index = 1; index < agents.length; index += 1) {
+          if (agents[index].state === 'waiting') agents[index] = { ...agents[index], state: 'skipped' };
+        }
+        setScanRunning(false);
+        setScanEnded(true);
+      }
+
+      return {
+        scanId: incomingScanId,
+        serverId: current?.serverId ?? '',
+        windowMinutes: current?.windowMinutes ?? windowMinutes,
+        status: state === 'failed' ? 'failed' : 'running',
+        threatDetected: typeof nestedPayload.threat_detected === 'boolean'
+          ? nestedPayload.threat_detected
+          : current?.threatDetected,
+        noThreatDetected: nestedPayload.no_threat_detected === true || nestedPayload.noThreatDetected === true,
+        agents,
+        updatedAtUtc: typeof nestedPayload.updated_at === 'string'
+          ? nestedPayload.updated_at
+          : typeof nestedPayload.updatedAtUtc === 'string'
+            ? nestedPayload.updatedAtUtc
+            : current?.updatedAtUtc,
+      };
+    });
+  };
+
+  useEffect(() => {
+    if (lastPayload == null) return;
+    const payload = payloadRecord(lastPayload);
+    if (payload?.type === 'server.status') {
+      void queryClient.invalidateQueries({ queryKey: ['servers'] });
+      void queryClient.refetchQueries({ queryKey: ['servers'] });
+    }
+    pendingSocketUpdates.current.push(lastPayload);
+    if (socketUpdateTimer.current !== null) return;
+
+    const drain = () => {
+      const update = pendingSocketUpdates.current.shift();
+      if (update !== undefined) {
+        applySocketUpdate(update);
+      }
+      if (pendingSocketUpdates.current.length > 0) {
+        socketUpdateTimer.current = window.setTimeout(drain, 600);
+      } else {
+        socketUpdateTimer.current = null;
+      }
+    };
+    socketUpdateTimer.current = window.setTimeout(drain, 600);
+  }, [lastPayload]);
+
+  useEffect(() => () => {
+    if (socketUpdateTimer.current !== null) window.clearTimeout(socketUpdateTimer.current);
+  }, []);
+
+  useEffect(() => {
+    const responseAgent = scanProgress?.agents.find((agent) => agent.name === 'response');
+    const responseActionId = responseAgent?.responseActionId;
+    if (!responseActionId) {
+      setResponseAction(null);
+      return;
+    }
+    void apiRequest<ResponseAction>(
+      `/response-actions/${encodeURIComponent(responseActionId)}`,
+      accessToken,
+    )
+      .then(setResponseAction)
+      .catch(() => setResponseAction(null));
+  }, [scanProgress, accessToken]);
+
+  const startScan = async () => {
+    if (!selectedServer || selectedServer.status !== 'online' || scanRunning) return;
+    setScanNotice(null);
+    setScanProgress(null);
+    setScanEnded(false);
+    setExpandedScanAgents(new Set());
+    setResponseAction(null);
+    try {
+      const result = await apiRequest<{ scan_id: string }>(
+        '/scans',
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            server_id: selectedServer.id,
+            window_minutes: windowMinutes,
+          }),
+        },
+      );
+      setScanId(result.scan_id);
+      setScanRunning(true);
+      window.localStorage.setItem('sentinelx:active-scan-id', result.scan_id);
+
+      try {
+        const restored = await apiRequest<ScanProgress>(
+          `/scans/${encodeURIComponent(result.scan_id)}`,
+          accessToken,
+        );
+        setScanProgress(restored);
+        setScanRunning(restored.status === 'running');
+        setScanEnded(restored.status !== 'running');
+      } catch {
+        setScanProgress({
+          scanId: result.scan_id,
+          serverId: selectedServer.id,
+          windowMinutes,
+          status: 'running',
+          agents: initialWaitingAgents,
+        });
+      }
+    } catch (error) {
+      setScanRunning(false);
+      if (error instanceof ApiHttpError && error.status === 409) {
+        setScanNotice('The server is offline or already being scanned.');
+      } else if (error instanceof ApiHttpError && error.status === 404) {
+        setScanNotice('Scan service not available');
+      } else if (error instanceof ApiUnavailableError) {
+        setScanNotice('Scan service not available');
+      } else {
+        setScanNotice(error instanceof Error ? error.message : 'The scan could not be started.');
+      }
+    }
+  };
+
+  const newScan = () => {
+    setScanId(null);
+    setScanRunning(false);
+    setScanEnded(false);
+    setScanNotice(null);
+    setScanProgress(null);
+    setExpandedScanAgents(new Set());
+    setResponseAction(null);
+    window.localStorage.removeItem('sentinelx:active-scan-id');
+  };
+
+  const cancelScan = async () => {
+    if (!scanId) return;
+    try {
+      await apiRequest<{ scan_id: string; status: string }>(
+        `/scans/${encodeURIComponent(scanId)}/cancel`,
+        accessToken,
+        { method: 'POST' },
+      );
+      setScanRunning(false);
+      setScanEnded(true);
+      setScanNotice('Scan cancelled.');
+      window.localStorage.removeItem('sentinelx:active-scan-id');
+    } catch (error) {
+      setScanNotice(error instanceof Error ? error.message : 'The scan could not be cancelled.');
+    }
+  };
+
+  const replay = () => {
+    if (!run?.replayable) return;
+    setExpanded(true);
+    setNotice('Replay started. Advancing only through recorded outputs.');
+  };
+
+  const submitAction = async (decision: 'approve' | 'reject') => {
+    if (!confirmAction) return;
+    const operatorName = window.localStorage.getItem('sentinelx.operatorName')?.trim();
+    if (!operatorName) {
+      setNotice('Set your operator name in Profile before approving or rejecting.');
+      return;
+    }
+    if (decision === 'reject' && !rejectReason.trim()) {
+      setNotice('A rejection reason is required.');
+      return;
+    }
+    setSubmitting(true);
+    setNotice(null);
+    try {
+      await apiRequest(
+        `/response-actions/${encodeURIComponent(confirmAction.id)}/${decision}`,
+        accessToken,
+        { method: 'POST', body: JSON.stringify(decision === 'reject'
+          ? { operator_name: operatorName, reason: rejectReason }
+          : { operator_name: operatorName }) },
+      );
+      setNotice(decision === 'approve' ? 'Approval sent to the backend.' : 'Rejection sent to the backend.');
+      setConfirmAction(null);
+      setRejectReason('');
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The decision could not be submitted.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const pipeline = useMemo(() => run?.stages ?? [], [run]);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between">
+        <div><h1 className="text-xl font-semibold">Multi-Agent Command Centre</h1><p className="text-sm text-[#8B98AD]">Recorded and live agent workflow</p></div>
+        <div className="flex rounded-[6px] border border-[#1F2B45] p-1">
+          <button type="button" onClick={() => setHistory(false)} className={`rounded-[4px] px-3 py-1 text-sm ${!history ? 'bg-[#141D31] text-[#E6EDF7]' : 'text-[#8B98AD]'}`}>Live</button>
+          <button type="button" onClick={() => setHistory(true)} className={`rounded-[4px] px-3 py-1 text-sm ${history ? 'bg-[#141D31] text-[#E6EDF7]' : 'text-[#8B98AD]'}`}>History</button>
+        </div>
+      </div>
+
+      {notice && <div role="status" className="rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 py-2 text-sm text-[#8B98AD]">{notice}</div>}
+
+      {!history && (
+        <section className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424] p-4">
+          <div className="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_minmax(260px,1.4fr)_150px_auto_auto] lg:items-end">
+            <label className="text-xs text-[#8B98AD]">
+              Operating System
+              <select
+                value={osChoice}
+                onChange={(event) => setOsChoice(event.target.value)}
+                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+              >
+                <option value="All">All</option>
+                {osNames.map((name) => <option key={name} value={name}>{name}</option>)}
+              </select>
+            </label>
+
+            <label className="text-xs text-[#8B98AD]">
+              Server
+              <select
+                value={selectedServerId}
+                onChange={(event) => setSelectedServerId(event.target.value)}
+                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+              >
+                <option value="">Select a server</option>
+                {filteredServers.map((server) => (
+                  <option key={server.id} value={server.id}>
+                    {server.hostname} · {server.ipAddresses.join(', ') || 'IP not reported'} · {server.osVersion ?? 'OS version not reported'} · {server.status}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="text-xs text-[#8B98AD]">
+              Time Window
+              <select
+                value={windowMinutes}
+                onChange={(event) => setWindowMinutes(Number(event.target.value) as 5 | 15 | 60)}
+                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+              >
+                <option value={5}>5m</option>
+                <option value={15}>15m</option>
+                <option value={60}>1h</option>
+              </select>
+            </label>
+
+            <Button
+              variant="primary"
+              onClick={() => void startScan()}
+              disabled={!selectedServer || selectedServer.status !== 'online' || scanRunning}
+              disabledReason={
+                scanRunning
+                  ? 'A scan is already running.'
+                  : selectedServer?.status !== 'online'
+                    ? 'Select an online server.'
+                    : undefined
+              }
+            >
+              <Radar className="h-4 w-4" />
+              Start Scan
+            </Button>
+
+            {scanEnded && (
+              <Button variant="secondary" onClick={newScan}>New Scan</Button>
+            )}
+            {scanRunning && scanId && (
+              <Button variant="danger" onClick={() => void cancelScan()}>Stop Scan</Button>
+            )}
+          </div>
+
+          {selectedServer && (
+            <div className="mt-3 flex items-center gap-2 text-xs text-[#8B98AD]">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  selectedServer.status === 'online'
+                    ? 'bg-[#34D399]'
+                    : selectedServer.status === 'stale'
+                      ? 'bg-[#FBBF24]'
+                      : 'bg-[#8B98AD]'
+                }`}
+              />
+              <span className="capitalize">{selectedServer.status}</span>
+              <span className="font-mono">{selectedServer.hostname}</span>
+              {selectedServer.ipAddresses.length > 0 && (
+                <span className="font-mono">{selectedServer.ipAddresses.join(', ')}</span>
+              )}
+            </div>
+          )}
+
+          {selectedServer && selectedServer.status !== 'online' && (
+            <p role="status" className="mt-3 text-sm text-[#FBBF24]">
+              Start Scan is unavailable until the SentinelX agent on this server sends a recent heartbeat.
+            </p>
+          )}
+
+          {scanNotice && (
+            <p role="status" className="mt-3 text-sm text-[#FBBF24]">{scanNotice}</p>
+          )}
+          {aiTestQuery.isLoading && (
+            <p role="status" className="mt-3 text-xs text-[#8B98AD]">Testing Ollama provider…</p>
+          )}
+          {aiTestQuery.data?.available === false && (
+            <p role="alert" className="mt-3 text-sm text-[#F43F5E]">
+              Investigation Agent unavailable: {aiProviderError}
+            </p>
+          )}
+          {Boolean(aiTestQuery.data?.result) && (
+            <p role="status" className="mt-3 text-sm text-[#34D399]">
+              Ollama provider ready: {aiProviderModel}
+            </p>
+          )}
+        </section>
+      )}
+
+      {!history && (
+        <>
+          {scanProgress?.noThreatDetected && (
+            <div className="rounded-[8px] border border-[#34D399] bg-[#34D39912] px-4 py-3 text-sm text-[#34D399]" role="status">
+              No threats detected
+            </div>
+          )}
+
+          <section aria-label="Four-agent scan pipeline">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+              {SCAN_AGENT_ORDER.map((name, index) => {
+                const agent = scanProgress?.agents.find((item) => item.name === name) ?? {
+                  name,
+                  state: 'waiting' as const,
+                };
+                return (
+                  <div key={name} className="relative min-w-0">
+                    <ScanAgentCard
+                      agent={agent}
+                      expanded={expandedScanAgents.has(name)}
+                      onExpand={() => setExpandedScanAgents((current) => {
+                        const next = new Set(current);
+                        if (next.has(name)) next.delete(name);
+                        else next.add(name);
+                        return next;
+                      })}
+                      responseAction={responseAction}
+                      onApprove={(action) => setConfirmAction(action)}
+                      onReject={(action) => setConfirmAction(action)}
+                    />
+                    {index < SCAN_AGENT_ORDER.length - 1 && (
+                      <ChevronRight
+                        className="absolute -right-5 top-1/2 hidden -translate-y-1/2 text-[#1F2B45] xl:block"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        </>
+      )}
+
+      {history ? (
+        <Panel title="Response action history">
+          {actions.length ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-[#1F2B45] text-xs text-[#8B98AD]"><tr><th className="py-3">Action</th><th>Target</th><th>Approval</th><th>Execution</th><th>Verification</th></tr></thead>
+                <tbody>{actions.map((action) => <tr key={action.id} className="border-b border-[#1F2B45]/60"><td className="py-3 font-mono text-xs">{action.id}</td><td>{action.sourceIp}</td><td>{action.approvalStatus}</td><td>{action.executionStatus}</td><td>{action.verificationStatus}</td></tr>)}</tbody>
+              </table>
+            </div>
+          ) : <EmptyState title="No action history" detail="The backend has not reported past response actions." />}
+        </Panel>
+      ) : (
+        <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+          <aside className="space-y-2">
+            <Panel title="Incident queue">
+              {incidentsQuery.isLoading ? <EmptyState title="Loading incidents" detail="Waiting for the backend." /> :
+                incidents.length ? incidents.map((incident) => (
+                  <button key={incident.id} type="button" onClick={() => setSelectedIncident(incident.id)} className={`mb-2 w-full rounded-[6px] border p-3 text-left ${selectedIncident === incident.id ? 'border-[#22D3EE] bg-[#22D3EE0D]' : 'border-[#1F2B45] bg-[#141D31]'}`}>
+                    <div className="flex items-center justify-between gap-2"><SeverityBadge severity={incident.severity} /><span className="font-mono text-xs">{incident.riskScore}</span></div>
+                    <p className="mt-2 font-medium">{incident.title}</p>
+                    <p className="mt-1 text-xs text-[#8B98AD]">{incident.serverHostname ?? incident.serverId} · {incident.sourceIp ?? 'Source unavailable'}</p>
+                    <p className="mt-1 text-xs text-[#8B98AD]">{incident.status} · {incident.detectedAtUtc}</p>
+                  </button>
+                )) : <EmptyState title="No incidents" detail="No incident queue data is available." />}
+            </Panel>
+          </aside>
+
+          <section className="min-w-0 space-y-4">
+            {activeIncident && <div className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424] p-4"><h2 className="font-semibold">{activeIncident.title}</h2><p className="mt-1 text-sm text-[#8B98AD]">{activeIncident.ruleName ?? 'Detection rule not reported'}</p></div>}
+            <Panel title="Run pipeline">
+              {pipeline.length ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {pipeline.map((stage, index) => (
+                    <div key={stage.name} className="flex items-center gap-2">
+                      {index > 0 && <span className="h-px w-5 bg-[#1F2B45]" />}
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs ${stage.status === 'completed' ? 'border-[#34D399] text-[#34D399]' : stage.status === 'running' ? 'border-[#22D3EE] text-[#22D3EE]' : 'border-[#1F2B45] text-[#8B98AD]'}`}>
+                        {stage.status === 'completed' ? <CheckCircle2 className="h-3 w-3" /> : stage.status === 'failed' ? <XCircle className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
+                        {stage.name.replace('_', ' ')}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : <EmptyState title="No run stages" detail="Agent pipeline updates will appear when the backend reports a run." />}
+            </Panel>
+
+            {run ? (
+              <div className="space-y-3">
+                {([
+                  { name: 'Detection', role: 'The Lookout', color: '#22D3EE', output: run.detection },
+                  { name: 'Investigation', role: 'The Detective', color: '#A78BFA', output: run.investigation },
+                  { name: 'Response', role: 'The Bouncer', color: '#FB923C', output: run.response },
+                  { name: 'Verification', role: 'The Proof Checker', color: '#34D399', output: run.verification },
+                ] as const).map(({ name, role, color, output }) => (
+                  <section key={name} className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424]">
+                    <button type="button" onClick={() => setExpanded((value) => !value)} className="flex w-full items-center justify-between px-4 py-3 text-left">
+                      <div className="flex items-center gap-3"><span className="h-2.5 w-2.5 rounded-full" style={{ background: String(color) }} /><div><p className="font-semibold">{name}</p><p className="text-xs text-[#8B98AD]">{role}</p></div></div>
+                      {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                    </button>
+                    {expanded && <div className="border-t border-[#1F2B45] p-4 text-sm text-[#8B98AD]">{output == null ? 'Not reported by the backend.' : <pre className="whitespace-pre-wrap font-mono">{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre>}</div>}
+                  </section>
+                ))}
+              </div>
+            ) : <EmptyState title="No agent run" detail="Select an incident after the backend reports an agent run." />}
+
+            {run?.replayable && <Button variant="primary" onClick={replay}>Replay Run</Button>}
+
+            {actions.map((action) => (
+              <Panel key={action.id} title="Pending response action">
+                <div className="grid gap-3 text-sm sm:grid-cols-2">
+                  <div><span className="text-[#8B98AD]">Target IP</span><p className="font-mono">{action.sourceIp}</p></div>
+                  <div><span className="text-[#8B98AD]">Port</span><p className="font-mono">{action.port ?? 'Not reported'}</p></div>
+                  <div><span className="text-[#8B98AD]">Duration</span><p>{action.durationSeconds} seconds</p></div>
+                  <div><span className="text-[#8B98AD]">Proposed rule</span><p className="font-mono">{action.proposedRule}</p></div>
+                  <div><span className="text-[#8B98AD]">Approval</span><p>{action.approvalStatus}</p></div>
+                  <div><span className="text-[#8B98AD]">Execution</span><p>{action.executionStatus}</p></div>
+                  <div><span className="text-[#8B98AD]">Verification</span><p>{action.verificationStatus}</p></div>
+                </div>
+                {action.approvalStatus === 'pending' && (
+                  <div className="mt-4 flex gap-2">
+                    <Button variant="approve" onClick={() => setConfirmAction(action)}>Approve Action</Button>
+                    <Button variant="danger" onClick={() => setConfirmAction(action)}>Reject</Button>
+                  </div>
+                )}
+              </Panel>
+            ))}
+          </section>
+        </div>
+      )}
+
+      {confirmAction && (
+        <div role="dialog" aria-modal="true" aria-label="Response action confirmation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg rounded-[8px] border border-[#1F2B45] bg-[#141D31] p-5">
+            <h2 className="text-lg font-semibold">Confirm response action</h2>
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><dt className="text-[#8B98AD]">Server</dt><dd>{confirmAction.serverHostname ?? confirmAction.serverId}</dd><dt className="text-[#8B98AD]">IP</dt><dd className="font-mono">{confirmAction.sourceIp}</dd><dt className="text-[#8B98AD]">Port</dt><dd>{confirmAction.port ?? 'Not reported'}</dd><dt className="text-[#8B98AD]">Duration</dt><dd>{confirmAction.durationSeconds} seconds</dd></dl>
+            <label className="mt-4 block text-sm text-[#8B98AD]">Rejection reason (required to reject)<textarea value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} className="mt-1 h-20 w-full rounded-[6px] border border-[#1F2B45] bg-[#0D1424] p-3 text-[#E6EDF7]" /></label>
+            <div className="mt-5 flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => { setConfirmAction(null); setRejectReason(''); }}>Cancel</Button>
+              <Button variant="approve" loading={submitting} onClick={() => void submitAction('approve')}>Confirm Approval</Button>
+              <Button variant="danger" loading={submitting} onClick={() => void submitAction('reject')}>Reject</Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

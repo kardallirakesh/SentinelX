@@ -1,0 +1,590 @@
+import ipaddress
+import uuid
+import asyncio
+from datetime import datetime, timedelta, timezone
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from sqlalchemy import select, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.config import get_settings
+from app.db.models import (
+    AuditLog, Incident, IncidentEvent, Investigation, ResponseAction, Scan,
+    SecurityEvent, Server, ServerMetric, VerificationLog,
+)
+from app.db.session import get_db
+from app.ws.hub import dashboard_hub
+
+router = APIRouter(prefix="/api/v1")
+
+
+def error(code: str, message: str, status: int = 400) -> HTTPException:
+    return HTTPException(status_code=status, detail={"error": {"code": code, "message": message}})
+
+
+@router.get("/health")
+async def health(db: AsyncSession = Depends(get_db)):
+    try:
+        await db.execute(select(func.count()).select_from(Server))
+        database = "connected"
+    except Exception:
+        database = "error"
+    settings = get_settings()
+    return {
+        "status": "ok" if database == "connected" else "degraded",
+        "database": database,
+        "ai": {
+            "provider": "ollama",
+            "configured": bool(settings.ollama_base_url),
+            "model": settings.ollama_model,
+            "baseUrl": settings.ollama_base_url,
+            "apiKeyConfigured": bool(settings.ollama_api_key),
+        },
+    }
+
+
+@router.post("/ai/test")
+async def ai_test():
+    from app.agents.investigation import call_ollama
+    settings = get_settings()
+    prompt = (
+        "Return only valid JSON with keys summary and status. "
+        "Set summary to SentinelX Ollama test succeeded and status to ok."
+    )
+    try:
+        report, model = await call_ollama(prompt)
+        return {
+            "configured": True,
+            "provider": "ollama",
+            "model": model,
+            "result": report,
+        }
+    except Exception as error:
+        return {
+            "configured": bool(settings.ollama_api_key),
+            "provider": "ollama",
+            "model": settings.ollama_model,
+            "available": False,
+            "error": str(error),
+        }
+
+
+@router.post("/agents/enroll")
+async def enroll_agent(payload: dict, db: AsyncSession = Depends(get_db)):
+    name = str(payload.get("name") or "").strip()
+    criticality = str(payload.get("criticality") or "medium").strip()
+    if not name:
+        raise error("name_required", "Server name is required")
+    if criticality not in {"low", "medium", "high", "critical"}:
+        raise error("invalid_criticality", "Criticality must be low, medium, high or critical")
+    return {
+        "command": (
+            f"BACKEND_WS_URL=ws://192.168.118.1:8000/ws/agent "
+            f"SENTINELX_AGENT_NAME={uuid.uuid4()} "
+            "python3 agent.py"
+        ),
+        "name": name,
+        "criticality": criticality,
+        "backend_url": "ws://192.168.118.1:8000/ws/agent",
+    }
+
+
+@router.get("/servers")
+async def servers(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(Server).order_by(Server.hostname))
+    rows = result.scalars().all()
+    now = datetime.utcnow()
+    output = []
+    for server in rows:
+        heartbeat = server.last_heartbeat
+        age = (now - heartbeat).total_seconds() if heartbeat else None
+        status = "offline" if age is None or age > 60 else "stale" if age > 20 else "online"
+        output.append({
+            "id": server.id,
+            "hostname": server.hostname,
+            "ipAddresses": [server.ip] if server.ip else [],
+            "osName": server.os,
+            "osVersion": server.inventory.get("os_version") if server.inventory else None,
+            "kernel": server.kernel,
+            "architecture": server.inventory.get("architecture") if server.inventory else None,
+            "agentVersion": server.agent_version,
+            "status": status,
+            "cpuPercent": None,
+            "ramPercent": None,
+            "diskPercent": None,
+            "openIncidentCount": None,
+            "lastHeartbeatUtc": heartbeat.isoformat() + "Z" if heartbeat else None,
+        })
+    return output
+
+
+@router.get("/servers/{server_id}")
+async def server_detail(server_id: str, db: AsyncSession = Depends(get_db)):
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    metric = (await db.execute(
+        select(ServerMetric).where(ServerMetric.server_id == server_id).order_by(ServerMetric.timestamp.desc()).limit(1)
+    )).scalar_one_or_none()
+    inventory = server.inventory or {}
+    heartbeat = server.last_heartbeat
+    age = (datetime.utcnow() - heartbeat).total_seconds() if heartbeat else None
+    status = "offline" if age is None or age > 60 else "stale" if age > 20 else "online"
+    return {
+        "id": server.id,
+        "hostname": server.hostname,
+        "ipAddresses": [server.ip] if server.ip else [],
+        "osName": server.os,
+        "osVersion": inventory.get("os_version"),
+        "kernel": server.kernel,
+        "architecture": inventory.get("architecture"),
+        "uptimeSeconds": inventory.get("uptime_seconds"),
+        "cpuCores": inventory.get("cpu_cores"),
+        "totalRamBytes": inventory.get("total_ram_bytes"),
+        "diskSizeBytes": inventory.get("disk_size_bytes"),
+        "agentVersion": server.agent_version,
+        "status": status,
+        "cpuPercent": metric.cpu if metric else None,
+        "ramPercent": metric.memory if metric else None,
+        "diskPercent": metric.disk if metric else None,
+        "openIncidentCount": None,
+        "lastHeartbeatUtc": server.last_heartbeat.isoformat() + "Z" if server.last_heartbeat else None,
+    }
+
+
+@router.patch("/servers/{server_id}")
+async def patch_server(server_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    criticality = payload.get("criticality")
+    if criticality not in {"low", "medium", "high", "critical"}:
+        raise error("invalid_criticality", "Criticality must be low, medium, high or critical")
+    server.criticality = criticality
+    await db.commit()
+    return {"id": server.id, "criticality": criticality}
+
+
+@router.get("/servers/{server_id}/inventory")
+async def inventory(server_id: str, db: AsyncSession = Depends(get_db)):
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    if server.inventory is None:
+        raise HTTPException(status_code=200, detail={"available": False, "message": "Not available yet"})
+    return server.inventory
+
+
+@router.get("/events")
+async def events(
+    page: int = Query(1, ge=1),
+    pageSize: int = Query(25, ge=1, le=100),
+    type: str | None = None,
+    source: str | None = None,
+    severity: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    query = select(SecurityEvent)
+    if type:
+        query = query.where(SecurityEvent.type.ilike(f"%{type}%"))
+    if source:
+        query = query.where(SecurityEvent.source_ip == source)
+    count_query = select(func.count()).select_from(query.subquery())
+    total = (await db.execute(count_query)).scalar_one()
+    result = await db.execute(
+        query.order_by(SecurityEvent.timestamp.desc()).offset((page - 1) * pageSize).limit(pageSize)
+    )
+    items = []
+    for row in result.scalars():
+        server = await db.get(Server, row.server_id)
+        items.append({
+            "id": row.event_id,
+            "timestampUtc": row.timestamp.isoformat() + "Z",
+            "type": row.type,
+            "sourceIp": row.source_ip,
+            "username": row.username,
+            "serverId": row.server_id,
+            "serverHostname": server.hostname if server else None,
+            "severity": "critical",
+            "message": row.raw_message or row.type,
+            "rawMessage": row.raw_message,
+        })
+    return {"items": items, "total": total, "page": page, "pageSize": pageSize}
+
+
+@router.get("/metrics/latest")
+async def metrics_latest(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(ServerMetric).order_by(ServerMetric.timestamp.desc()).limit(100))
+    rows = list(reversed(result.scalars().all()))
+    def series(field: str):
+        return [{"timestampUtc": row.timestamp.isoformat() + "Z", "value": getattr(row, field) or 0} for row in rows]
+    return {
+        "cpu": series("cpu"),
+        "ram": series("memory"),
+        "networkDownload": [
+            {"timestampUtc": row.timestamp.isoformat() + "Z", "value": (row.network or {}).get("download_bytes_per_second", 0)}
+            for row in rows
+        ],
+        "networkUpload": [
+            {"timestampUtc": row.timestamp.isoformat() + "Z", "value": (row.network or {}).get("upload_bytes_per_second", 0)}
+            for row in rows
+        ],
+        "sshFailed": [],
+        "sshSuccessful": [],
+        "diskUsagePercent": rows[-1].disk if rows else None,
+    }
+
+
+@router.get("/metrics/history")
+async def metrics_history(server_id: str | None = None, minutes: int = 60, db: AsyncSession = Depends(get_db)):
+    cutoff = datetime.utcnow() - timedelta(minutes=minutes)
+    query = select(ServerMetric).where(ServerMetric.timestamp >= cutoff)
+    if server_id:
+        query = query.where(ServerMetric.server_id == server_id)
+    result = await db.execute(query.order_by(ServerMetric.timestamp.asc()))
+    return [
+        {
+            "timestampUtc": row.timestamp.isoformat() + "Z",
+            "serverId": row.server_id,
+            "cpu": row.cpu,
+            "memory": row.memory,
+            "disk": row.disk,
+            "network": row.network,
+            "processCount": row.process_count,
+        }
+        for row in result.scalars()
+    ]
+
+
+@router.get("/dashboard/summary")
+async def dashboard_summary(db: AsyncSession = Depends(get_db)):
+    servers_count = (await db.execute(select(func.count()).select_from(Server))).scalar_one()
+    events_count = (await db.execute(select(func.count()).select_from(SecurityEvent))).scalar_one()
+    incidents_count = (await db.execute(
+        select(func.count()).select_from(Incident).where(Incident.status.not_in(["closed", "rejected"]))
+    )).scalar_one()
+    return {
+        "servers": servers_count,
+        "events": events_count,
+        "activeIncidents": incidents_count,
+        "severity": {},
+        "topSourceIps": [],
+        "eventBuckets": [],
+    }
+
+
+@router.get("/incidents")
+async def incidents(page: int = 1, pageSize: int = 100, db: AsyncSession = Depends(get_db)):
+    count = (await db.execute(select(func.count()).select_from(Incident))).scalar_one()
+    result = await db.execute(select(Incident).order_by(Incident.last_seen.desc()).offset((page - 1) * pageSize).limit(pageSize))
+    items = []
+    for row in result.scalars():
+        server = await db.get(Server, row.server_id)
+        items.append({
+            "id": row.id,
+            "title": row.rule,
+            "severity": row.severity,
+            "riskScore": row.risk_score,
+            "serverId": row.server_id,
+            "serverHostname": server.hostname if server else None,
+            "sourceIp": row.source_ip,
+            "status": row.status,
+            "detectedAtUtc": row.first_seen.isoformat() + "Z",
+            "ruleName": row.rule,
+        })
+    return {"items": items, "total": count, "page": page, "pageSize": pageSize}
+
+
+@router.get("/incidents/{incident_id}")
+async def incident_detail(incident_id: str, db: AsyncSession = Depends(get_db)):
+    incident = await db.get(Incident, incident_id)
+    if incident is None:
+        raise error("incident_not_found", "Incident not found", 404)
+    links = (await db.execute(select(IncidentEvent).where(IncidentEvent.incident_id == incident_id))).scalars()
+    events = []
+    for link in links:
+        event = await db.get(SecurityEvent, link.event_id)
+        if event:
+            events.append({
+                "id": event.event_id,
+                "timestampUtc": event.timestamp.isoformat() + "Z",
+                "type": event.type,
+                "sourceIp": event.source_ip,
+                "username": event.username,
+                "message": event.raw_message or event.type,
+            })
+    return {
+        "id": incident.id,
+        "title": incident.rule,
+        "severity": incident.severity,
+        "riskScore": incident.risk_score,
+        "serverId": incident.server_id,
+        "sourceIp": incident.source_ip,
+        "status": incident.status,
+        "detectedAtUtc": incident.first_seen.isoformat() + "Z",
+        "ruleName": incident.rule,
+        "factors": incident.factors,
+        "events": events,
+    }
+
+
+@router.get("/incidents/{incident_id}/investigation")
+async def investigation(incident_id: str, db: AsyncSession = Depends(get_db)):
+    row = await db.get(Investigation, incident_id)
+    if row is None:
+        raise error("investigation_not_available", "Investigation not available", 404)
+    return row.report
+
+
+@router.get("/agents/runs")
+async def agent_runs(incidentId: str | None = None, db: AsyncSession = Depends(get_db)):
+    from app.db.models import AgentRun
+    query = select(AgentRun).order_by(AgentRun.started_at.desc())
+    if incidentId:
+        query = query.where(AgentRun.incident_id == incidentId)
+    rows = (await db.execute(query.limit(100))).scalars()
+    return {"items": [
+        {
+            "id": row.id,
+            "incidentId": row.incident_id,
+            "status": row.status,
+            "agent": row.agent,
+            "step": row.step,
+            "input": row.input,
+            "output": row.output,
+            "error": row.error,
+            "startedAtUtc": row.started_at.isoformat() + "Z" if row.started_at else None,
+            "endedAtUtc": row.ended_at.isoformat() + "Z" if row.ended_at else None,
+        }
+        for row in rows
+    ]}
+
+
+@router.get("/response-actions")
+async def response_actions(incidentId: str | None = None, db: AsyncSession = Depends(get_db)):
+    query = select(ResponseAction).order_by(ResponseAction.created_at.desc())
+    if incidentId:
+        query = query.where(ResponseAction.incident_id == incidentId)
+    rows = (await db.execute(query.limit(100))).scalars()
+    result = []
+    for row in rows:
+        incident = await db.get(Incident, row.incident_id)
+        server = await db.get(Server, incident.server_id) if incident else None
+        result.append({
+            "id": row.id,
+            "incidentId": row.incident_id,
+            "serverId": incident.server_id if incident else "",
+            "serverHostname": server.hostname if server else None,
+            "sourceIp": row.target_ip,
+            "durationSeconds": row.duration,
+            "proposedRule": f"ufw insert 1 deny from {row.target_ip} to any port 22 proto tcp",
+            "expectedImpact": "Block the target source IP on SSH port 22.",
+            "approvalStatus": "pending" if row.status == "proposed" else row.status,
+            "executionStatus": "executed" if row.status in {"executed", "rolled_back"} else "failed" if row.status == "failed" else "not_started",
+            "verificationStatus": "unknown",
+        })
+    return {"items": result}
+
+
+@router.post("/response-actions/{action_id}/approve")
+async def approve_action(action_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
+    action = await db.get(ResponseAction, action_id)
+    if action is None:
+        raise error("action_not_found", "Response action not found", 404)
+    now = datetime.utcnow()
+    if action.expires_at <= now:
+        action.status = "expired"
+        await db.commit()
+        raise error("action_expired", "Response action has expired", 409)
+    if action.status != "proposed":
+        raise error("invalid_action_state", f"Action cannot be approved from {action.status}", 409)
+    operator_name = str(payload.get("operator_name") or "").strip()
+    if not operator_name:
+        raise error("operator_name_required", "operator_name is required")
+    action.status = "approved"
+    action.operator_name = operator_name
+    action.updated_at = now
+    session = db
+    db.add(AuditLog(actor=operator_name, action="approve", object=f"response_action:{action.id}", timestamp=now))
+    await session.commit()
+    incident = await db.get(Incident, action.incident_id)
+    server = await db.get(Server, incident.server_id) if incident else None
+    sent = False
+    if server:
+        sent = await dashboard_hub.send_agent(server.agent_id, {
+            "type": "command",
+            "version": 1,
+            "message_id": str(uuid.uuid4()),
+            "data": {
+                "command_id": action.id,
+                "type": "block_ip",
+                "IP": action.target_ip,
+                "duration": action.duration,
+                "expiry": action.expires_at.isoformat() + "Z",
+            },
+        })
+    if sent:
+        action.status = "dispatched"
+        action.dispatched_at = now
+        await db.commit()
+    await dashboard_hub.broadcast_dashboard({
+        "type": "action.updated",
+        "timestamp": now.isoformat() + "Z",
+        "data": {"action_id": action.id, "status": "approved"},
+    })
+    return {"id": action.id, "status": "approved"}
+
+
+@router.post("/response-actions/{action_id}/reject")
+async def reject_action(action_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
+    action = await db.get(ResponseAction, action_id)
+    if action is None:
+        raise error("action_not_found", "Response action not found", 404)
+    if action.status != "proposed":
+        raise error("invalid_action_state", f"Action cannot be rejected from {action.status}", 409)
+    operator_name = str(payload.get("operator_name") or "").strip()
+    reason = str(payload.get("reason") or "").strip()
+    if not operator_name:
+        raise error("operator_name_required", "operator_name is required")
+    if not reason:
+        raise error("reason_required", "reason is required")
+    now = datetime.utcnow()
+    action.status = "rejected"
+    action.operator_name = operator_name
+    action.reason = reason
+    action.updated_at = now
+    db.add(AuditLog(actor=operator_name, action="reject", object=f"response_action:{action.id}", timestamp=now))
+    await db.commit()
+    await dashboard_hub.broadcast_dashboard({
+        "type": "action.updated",
+        "timestamp": now.isoformat() + "Z",
+        "data": {"action_id": action.id, "status": "rejected"},
+    })
+    return {"id": action.id, "status": "rejected"}
+
+
+@router.get("/verification/{action_id}")
+async def verification(action_id: str, db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(VerificationLog).where(VerificationLog.action_id == action_id).order_by(VerificationLog.timestamp.desc()).limit(1))
+    row = result.scalar_one_or_none()
+    if row is None:
+        raise error("verification_not_available", "Verification not available", 404)
+    return {
+        "actionId": action_id,
+        "checkType": row.check_type,
+        "expected": row.expected,
+        "observed": row.observed,
+        "result": row.result,
+        "evidence": row.evidence,
+        "timestampUtc": row.timestamp.isoformat() + "Z",
+    }
+
+
+@router.get("/audit-logs")
+async def audit_logs(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(select(AuditLog).order_by(AuditLog.timestamp.desc()).limit(100))
+    return [
+        {
+            "actor": row.actor,
+            "action": row.action,
+            "object": row.object,
+            "timestampUtc": row.timestamp.isoformat() + "Z",
+        }
+        for row in result.scalars()
+    ]
+
+
+@router.post("/scans")
+async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
+    server_id = str(payload.get("server_id") or "")
+    window_minutes = payload.get("window_minutes")
+    if window_minutes not in {5, 15, 60}:
+        raise error("invalid_window", "window_minutes must be 5, 15 or 60")
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    heartbeat_age = None
+    if server.last_heartbeat:
+        heartbeat_age = (datetime.utcnow() - server.last_heartbeat).total_seconds()
+    if heartbeat_age is None or heartbeat_age > 20:
+        raise error("server_offline", "The server is offline or already being scanned", 409)
+    existing = await db.execute(
+        select(Scan).where(Scan.server_id == server_id, Scan.status == "running")
+    )
+    if existing.scalar_one_or_none():
+        raise error("scan_in_progress", "The server is offline or already being scanned", 409)
+    scan = Scan(
+        server_id=server_id,
+        window_minutes=int(window_minutes),
+        status="running",
+        progress={"agents": []},
+    )
+    db.add(scan)
+    await db.commit()
+    agents = [
+        {"name": "detection", "state": "waiting"},
+        {"name": "investigation", "state": "waiting"},
+        {"name": "response", "state": "waiting"},
+        {"name": "verification", "state": "waiting"},
+    ]
+    scan.progress = {"agents": agents}
+    await db.commit()
+    await dashboard_hub.broadcast_dashboard({
+        "type": "scan.updated",
+        "timestamp": datetime.utcnow().isoformat() + "Z",
+        "data": {
+            "scan_id": scan.id,
+            "server_id": server_id,
+            "window_minutes": int(window_minutes),
+            "status": "running",
+            "agents": agents,
+        },
+    })
+    from app.orchestration.scan import run_scan
+    asyncio.create_task(run_scan(scan.id))
+    return {"scan_id": scan.id}
+
+
+@router.get("/scans/{scan_id}")
+async def get_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
+    scan = await db.get(Scan, scan_id)
+    if scan is None:
+        raise error("scan_not_found", "Scan not found", 404)
+    return {
+        "scanId": scan.id,
+        "serverId": scan.server_id,
+        "windowMinutes": scan.window_minutes,
+        "status": scan.status,
+        "threatDetected": scan.progress.get("threatDetected"),
+        "noThreatDetected": scan.progress.get("noThreatDetected"),
+        "agents": scan.progress.get("agents", []),
+        "updatedAtUtc": scan.updated_at.isoformat() + "Z",
+    }
+
+
+@router.post("/scans/{scan_id}/cancel")
+async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
+    scan = await db.get(Scan, scan_id)
+    if scan is None:
+        raise error("scan_not_found", "Scan not found", 404)
+    if scan.status != "running":
+        raise error("scan_not_running", "Scan is not running", 409)
+    scan.status = "cancelled"
+    scan.updated_at = datetime.utcnow()
+    scan.progress = {
+        **scan.progress,
+        "cancelled": True,
+        "agents": scan.progress.get("agents", []),
+    }
+    await db.commit()
+    await dashboard_hub.broadcast_dashboard({
+        "type": "scan.updated",
+        "timestamp": scan.updated_at.isoformat() + "Z",
+        "data": {
+            "scan_id": scan.id,
+            "server_id": scan.server_id,
+            "window_minutes": scan.window_minutes,
+            "status": "cancelled",
+            "cancelled": True,
+            "agents": scan.progress.get("agents", []),
+        },
+    })
+    return {"scan_id": scan.id, "status": "cancelled"}
