@@ -1,0 +1,1298 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SentinelX — Command Centre</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'background': '#050609',
+        'on-background': '#F4F5FA',
+        'background-secondary': '#0A0D14',
+        'on-background-secondary': '#F4F5FA',
+        'surface': '#111722',
+        'on-surface': '#F4F5FA',
+        'surface-elevated': '#161E2E',
+        'on-surface-elevated': '#F4F5FA',
+        'on-surface-muted': '#8993A5',
+        'primary': '#66E6FF',
+        'on-primary': '#050609',
+        'primary-container': '#0B2936',
+        'on-primary-container': '#A4EEFF',
+        'secondary': '#9B8CFF',
+        'on-secondary': '#050609',
+        'secondary-container': '#1E1938',
+        'on-secondary-container': '#E5DEFF',
+        'critical': '#FF5364',
+        'on-critical': '#050609',
+        'critical-container': '#321018',
+        'on-critical-container': '#FFDAD6',
+        'warning': '#FFB85C',
+        'on-warning': '#050609',
+        'warning-container': '#2F200C',
+        'on-warning-container': '#FFDF98',
+        'success': '#34D399',
+        'on-success': '#050609',
+        'success-container': '#0B2920',
+        'on-success-container': '#A7F3D0',
+        'outline': '#1E2636',
+        'outline-bright': '#2D3952',
+      },
+      borderRadius: {
+        'sm': '6px',
+        'DEFAULT': '10px',
+        'md': '12px',
+        'lg': '16px',
+        'xl': '20px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '64px',
+        'page-margin': '48px',
+      },
+      fontFamily: {
+        'display': ['"Inter"', 'sans-serif'],
+        'headline': ['"Inter"', 'sans-serif'],
+        'title': ['"Inter"', 'sans-serif'],
+        'body': ['"Inter"', 'sans-serif'],
+        'label': ['"Inter"', 'sans-serif'],
+        'mono': ['"IBM Plex Mono"', 'monospace'],
+      },
+      fontSize: {
+        'display-xl': ['56px', { lineHeight: '62px', letterSpacing: '-1.5px', fontWeight: '700' }],
+        'display-xl-mobile': ['32px', { lineHeight: '38px', letterSpacing: '-0.75px', fontWeight: '700' }],
+        'display-lg': ['40px', { lineHeight: '46px', letterSpacing: '-1px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'headline-lg': ['22px', { lineHeight: '28px', letterSpacing: '-0.4px', fontWeight: '600' }],
+        'headline-md': ['18px', { lineHeight: '24px', letterSpacing: '-0.3px', fontWeight: '600' }],
+        'title-sm': ['15px', { lineHeight: '22px', letterSpacing: '-0.1px', fontWeight: '500' }],
+        'body-md': ['14px', { lineHeight: '21px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '19px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-md': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '140ms',
+        'surface-enter': '420ms',
+        'chart-draw': '900ms',
+        'ambient-pulse': '2800ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'chart-draw': '120ms',
+        'ambient-pulse': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'surface-enter': 'cubic-bezier(0.16, 1, 0.3, 1)',
+        'chart-draw': 'cubic-bezier(0.22, 1, 0.36, 1)',
+        'ambient-pulse': 'ease-in-out',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined {
+      display: inline-block;
+      width: 1em;
+      height: 1em;
+      line-height: 1 !important;
+      box-sizing: content-box;
+      overflow: hidden;
+      white-space: nowrap;
+      direction: ltr;
+      vertical-align: middle;
+    }
+    [hidden] { display: none !important; }
+
+    /* Architectural technical grid background */
+    .sx-tech-grid {
+      background-image:
+        linear-gradient(to right, rgba(30, 38, 54, 0.28) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(30, 38, 54, 0.28) 1px, transparent 1px);
+      background-size: 72px 72px;
+    }
+
+    /* Atmospheric radial lighting */
+    .sx-glow-cyan {
+      background: radial-gradient(circle at center, rgba(102, 230, 255, 0.11) 0%, rgba(102, 230, 255, 0.02) 45%, transparent 72%);
+    }
+    .sx-glow-violet {
+      background: radial-gradient(circle at center, rgba(155, 140, 255, 0.10) 0%, rgba(155, 140, 255, 0.02) 45%, transparent 72%);
+    }
+
+    /* Staggered entrance choreography */
+    @keyframes sxEnterUp {
+      from {
+        opacity: 0;
+        transform: translateY(12px);
+      }
+      to {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+    .sx-reveal {
+      animation: sxEnterUp 540ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    .sx-delay-1 { animation-delay: 50ms; }
+    .sx-delay-2 { animation-delay: 130ms; }
+    .sx-delay-3 { animation-delay: 210ms; }
+    .sx-delay-4 { animation-delay: 290ms; }
+    .sx-delay-5 { animation-delay: 370ms; }
+
+    /* SVG path drawing */
+    @keyframes sxDrawStroke {
+      from { stroke-dashoffset: var(--sx-len, 1000); }
+      to { stroke-dashoffset: 0; }
+    }
+    .sx-draw-path {
+      stroke-dasharray: var(--sx-len, 1000);
+      stroke-dashoffset: var(--sx-len, 1000);
+      animation: sxDrawStroke 1000ms cubic-bezier(0.22, 1, 0.36, 1) 160ms forwards;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .sx-reveal, .sx-draw-path {
+        animation: none !important;
+        opacity: 1 !important;
+        transform: none !important;
+        stroke-dashoffset: 0 !important;
+      }
+    }
+  </style>
+</head>
+<body class="bg-background text-on-background font-body antialiased selection:bg-primary-container selection:text-on-primary-container overflow-x-hidden">
+
+  <!-- Background Artwork Layer (G) -->
+  <div class="fixed inset-0 pointer-events-none z-0 overflow-hidden" aria-hidden="true">
+    <div class="absolute inset-0 sx-tech-grid opacity-45"></div>
+    <div class="absolute -top-32 right-8 w-[820px] h-[820px] sx-glow-cyan"></div>
+    <div class="absolute top-[560px] -left-40 w-[680px] h-[680px] sx-glow-violet"></div>
+    <canvas id="sx-particle-canvas" class="absolute inset-0 w-full h-full opacity-50"></canvas>
+  </div>
+
+  <!-- Main Application Shell -->
+  <div class="relative z-10 min-h-[1024px] flex flex-col" data-stitch-vh="min-h-[1024px]===min-h-screen">
+
+    <!-- Top Navigation Bar -->
+    <header class="sticky top-0 z-30 border-b border-outline bg-background/95">
+      <div class="max-w-[1440px] mx-auto px-page-margin h-20 flex items-center justify-between gap-gutter-lg">
+        <!-- Brand Mark (Inter SemiBold) -->
+        <a href="#overview" class="flex items-center gap-3 shrink-0 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary rounded-sm">
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true" class="shrink-0">
+            <rect x="2" y="2" width="28" height="28" rx="7" fill="#0A0D14" stroke="#1E2636" stroke-width="1.2"></rect>
+            <path d="M9.5 9.5L16 16M16 16L22.5 22.5M22.5 9.5L16 16" stroke="#66E6FF" stroke-width="2.2" stroke-linecap="round"></path>
+            <path d="M16 16L9.5 22.5" stroke="#9B8CFF" stroke-width="2.2" stroke-linecap="round"></path>
+            <circle cx="16" cy="16" r="2.2" fill="#F4F5FA"></circle>
+          </svg>
+          <span class="font-headline font-semibold text-[25px] leading-none tracking-[-0.03em] text-on-background">SentinelX</span>
+        </a>
+
+        <!-- Primary Navigation (Inter Medium, subtle active indicator) -->
+        <nav aria-label="Primary navigation" class="flex items-center gap-gutter-lg min-w-0">
+          <a href="#overview" aria-current="page" class="relative py-[29px] font-label text-label-lg text-on-background whitespace-nowrap">
+            <span>Command Centre</span>
+            <span class="absolute bottom-0 left-0 right-0 h-0.5 bg-primary rounded-full"></span>
+          </a>
+          <a href="#threat-activity" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">Live Monitoring</a>
+          <a href="#threat-activity" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">Threat Intelligence</a>
+          <a href="#recent-events" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">Incidents</a>
+          <a href="#ai-investigation" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">AI Investigation</a>
+          <a href="#response-status" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">Response Centre</a>
+          <a href="#server-health" class="py-[29px] font-label text-label-lg text-on-surface-muted hover:text-on-background transition-colors duration-state-change whitespace-nowrap">Server Management</a>
+        </nav>
+
+        <!-- Right Connection Status -->
+        <div class="flex items-center shrink-0">
+          <div class="hidden lg:flex items-center gap-2 font-label text-label-lg text-on-surface-muted">
+            <span data-component-id="badge-dot" data-component-type="badge" data-component-variant="dot" role="status" aria-label="Mesh active" class="inline-block w-2 h-2 rounded-full bg-success"></span>
+            <span>Mesh Active</span>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Command Canvas -->
+    <main class="flex-1 max-w-[1440px] w-full mx-auto px-page-margin py-section flex flex-col gap-section">
+
+      <!-- 1. MAIN HERO AREA: Security Overview + Security Score + Abstract Cyber Network -->
+      <section id="overview" class="sx-reveal sx-delay-1 relative grid grid-cols-12 gap-gutter-xl items-center pb-gutter-xl">
+
+        <!-- Left Editorial Column (6 cols) -->
+        <div class="col-span-12 lg:col-span-6 flex flex-col gap-gutter-xl">
+          <div class="flex flex-col gap-gutter-sm">
+            <h1 data-component-id="typography-display" data-component-type="typography" data-component-variant="display" data-design-text-token="display-xl" class="font-display text-display-xl text-on-background text-balance">Security Overview</h1>
+            <p data-component-id="typography-body" data-component-type="typography" data-component-variant="body" data-design-text-token="body-md" class="font-body text-body-md text-on-surface-muted max-w-prose text-pretty">Your infrastructure at a glance.</p>
+          </div>
+
+          <!-- Security Score Graphic (C) + Essential Posture Metrics -->
+          <div class="flex flex-wrap sm:flex-nowrap items-center gap-gutter-xl">
+            <!-- C. Security Score Circular Instrument -->
+            <div class="relative w-[196px] h-[196px] shrink-0 flex items-center justify-center">
+              <svg viewBox="0 0 200 200" class="w-full h-full -rotate-90" aria-label="Security score 94.2 out of 100">
+                <defs>
+                  <linearGradient id="sxScoreGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="#66E6FF"></stop>
+                    <stop offset="100%" stop-color="#9B8CFF"></stop>
+                  </linearGradient>
+                </defs>
+                <circle cx="100" cy="100" r="92" fill="none" stroke="#1E2636" stroke-width="1" stroke-dasharray="2 6"></circle>
+                <circle cx="100" cy="100" r="78" fill="none" stroke="#111722" stroke-width="10"></circle>
+                <circle cx="100" cy="100" r="78" fill="none" stroke="url(#sxScoreGrad)" stroke-width="10" stroke-linecap="round" style="--sx-len: 461; stroke-dasharray: 490; stroke-dashoffset: 29;" class="sx-draw-path"></circle>
+                <circle cx="100" cy="100" r="62" fill="none" stroke="#2D3952" stroke-width="1" stroke-dasharray="14 8"></circle>
+              </svg>
+              <div class="absolute inset-0 flex flex-col items-center justify-center text-center">
+                <span class="font-display text-display-lg text-on-background tabular-nums leading-none" id="sx-score-val">94.2</span>
+                <span class="font-label text-label-sm text-primary mt-1.5">Optimal Posture</span>
+              </div>
+            </div>
+
+            <!-- Clean Unboxed Metric Stack -->
+            <div class="flex flex-col gap-gutter-lg pl-gutter-lg border-l border-outline">
+              <div class="flex flex-col gap-1">
+                <span class="font-label text-label-sm text-on-surface-muted">Connected Servers</span>
+                <div class="flex items-baseline gap-3">
+                  <span class="font-headline text-headline-lg text-on-background tabular-nums">128 / 128</span>
+                  <span class="font-mono text-mono-sm text-success">99.98%</span>
+                </div>
+              </div>
+
+              <div class="flex flex-col gap-1.5">
+                <span class="font-label text-label-sm text-on-surface-muted">Active Incidents</span>
+                <div class="flex items-center gap-3">
+                  <span class="font-headline text-headline-lg text-on-background tabular-nums">3</span>
+                  <span data-component-id="badge-critical" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-critical-container text-on-critical-container font-label text-label-sm">
+                    <span class="w-1.5 h-1.5 rounded-full bg-critical"></span>
+                    <span data-design-text-token="label-sm">1 Critical</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Spatial Visualisation: A. ABSTRACT CYBER NETWORK (6 cols, generous breathing room) -->
+        <div class="col-span-12 lg:col-span-6 relative h-[380px] flex items-center justify-center">
+          <svg viewBox="0 0 640 380" class="w-full h-full overflow-visible" aria-label="3D-inspired abstract cyber network topology">
+            <defs>
+              <radialGradient id="sxNetGlowCyan" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#66E6FF" stop-opacity="0.28"></stop>
+                <stop offset="100%" stop-color="#66E6FF" stop-opacity="0"></stop>
+              </radialGradient>
+              <radialGradient id="sxNetGlowViolet" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#9B8CFF" stop-opacity="0.25"></stop>
+                <stop offset="100%" stop-color="#9B8CFF" stop-opacity="0"></stop>
+              </radialGradient>
+              <linearGradient id="sxEdgeGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#66E6FF" stop-opacity="0.55"></stop>
+                <stop offset="100%" stop-color="#9B8CFF" stop-opacity="0.55"></stop>
+              </linearGradient>
+            </defs>
+
+            <!-- Isometric Perspective Plane -->
+            <g stroke="#1E2636" stroke-width="0.75" opacity="0.65">
+              <path d="M70 245 L320 125 L570 245 L320 365 Z" fill="rgba(17, 23, 34, 0.25)"></path>
+              <line x1="132" y1="215" x2="382" y2="335"></line>
+              <line x1="195" y1="185" x2="445" y2="305"></line>
+              <line x1="258" y1="155" x2="508" y2="275"></line>
+              <line x1="132" y1="275" x2="382" y2="155"></line>
+              <line x1="195" y1="305" x2="445" y2="185"></line>
+              <line x1="258" y1="335" x2="508" y2="215"></line>
+            </g>
+
+            <!-- Subtle Atmospheric Illumination -->
+            <circle cx="320" cy="185" r="150" fill="url(#sxNetGlowCyan)"></circle>
+            <circle cx="465" cy="155" r="105" fill="url(#sxNetGlowViolet)"></circle>
+
+            <!-- Fine Connection Lines -->
+            <g fill="none" stroke-width="1.15">
+              <path id="edge1" d="M135 220 Q225 125 320 160" stroke="url(#sxEdgeGrad)"></path>
+              <path id="edge2" d="M320 160 Q415 105 505 170" stroke="#9B8CFF" stroke-opacity="0.6"></path>
+              <path id="edge3" d="M320 160 L320 280" stroke="#66E6FF" stroke-opacity="0.45"></path>
+              <path id="edge4" d="M135 220 L320 280" stroke="#2D3952" stroke-opacity="0.8"></path>
+              <path id="edge5" d="M505 170 L320 280" stroke="#2D3952" stroke-opacity="0.8"></path>
+              <path id="edge6" d="M215 95 L320 160" stroke="#66E6FF" stroke-opacity="0.35"></path>
+              <path id="edge7" d="M430 265 L505 170" stroke="#FF5364" stroke-opacity="0.55"></path>
+              <path id="edge8" d="M215 95 Q340 50 445 92" stroke="#9B8CFF" stroke-opacity="0.35"></path>
+            </g>
+
+            <!-- Restrained Data Packet Movement -->
+            <circle r="2.4" fill="#66E6FF">
+              <animateMotion dur="4.2s" repeatCount="indefinite">
+                <mpath href="#edge1"></mpath>
+              </animateMotion>
+            </circle>
+            <circle r="2.4" fill="#9B8CFF">
+              <animateMotion dur="5.0s" repeatCount="indefinite">
+                <mpath href="#edge2"></mpath>
+              </animateMotion>
+            </circle>
+            <circle r="2.2" fill="#FF5364">
+              <animateMotion dur="3.4s" repeatCount="indefinite">
+                <mpath href="#edge7"></mpath>
+              </animateMotion>
+            </circle>
+
+            <!-- Core Mesh Node -->
+            <g transform="translate(320, 160)">
+              <circle r="16" fill="#0B2936" stroke="#66E6FF" stroke-width="1.4"></circle>
+              <circle r="4.5" fill="#66E6FF"></circle>
+              <text x="0" y="-24" text-anchor="middle" fill="#F4F5FA" font-family="IBM Plex Mono, monospace" font-size="11">core-mesh-01</text>
+            </g>
+
+            <!-- Left Edge Node -->
+            <g transform="translate(135, 220)">
+              <circle r="10" fill="#111722" stroke="#66E6FF" stroke-width="1.2"></circle>
+              <circle r="3" fill="#66E6FF"></circle>
+            </g>
+
+            <!-- AI Correlation Node -->
+            <g transform="translate(505, 170)">
+              <circle r="12" fill="#1E1938" stroke="#9B8CFF" stroke-width="1.3"></circle>
+              <circle r="4" fill="#9B8CFF"></circle>
+              <text x="0" y="-20" text-anchor="middle" fill="#E5DEFF" font-family="IBM Plex Mono, monospace" font-size="11">ai-engine-eu</text>
+            </g>
+
+            <!-- Flagged Host Node -->
+            <g transform="translate(430, 265)">
+              <circle r="11" fill="#321018" stroke="#FF5364" stroke-width="1.4"></circle>
+              <circle r="3.5" fill="#FF5364"></circle>
+              <text x="0" y="26" text-anchor="middle" fill="#FFDAD6" font-family="IBM Plex Mono, monospace" font-size="11">prod-auth-eu-03</text>
+            </g>
+
+            <!-- Satellite Nodes -->
+            <g transform="translate(215, 95)">
+              <circle r="7" fill="#111722" stroke="#66E6FF" stroke-width="1"></circle>
+              <circle r="2.2" fill="#66E6FF"></circle>
+            </g>
+            <g transform="translate(445, 92)">
+              <circle r="6" fill="#111722" stroke="#9B8CFF" stroke-width="1"></circle>
+              <circle r="2" fill="#9B8CFF"></circle>
+            </g>
+            <g transform="translate(320, 280)">
+              <circle r="8" fill="#111722" stroke="#66E6FF" stroke-width="1"></circle>
+              <circle r="2.5" fill="#66E6FF"></circle>
+            </g>
+          </svg>
+        </div>
+      </section>
+
+      <!-- 2. THREAT ACTIVITY SECTION (B. Security Activity Visualisation) -->
+      <section id="threat-activity" class="sx-reveal sx-delay-2 flex flex-col gap-gutter-lg">
+        <div class="flex flex-wrap items-end justify-between gap-gutter-md">
+          <div class="flex flex-col gap-1">
+            <h2 class="font-headline text-headline-lg text-on-background">Threat Activity</h2>
+            <p class="font-body text-body-sm text-on-surface-muted">Event velocity and critical markers across 128 monitored hosts.</p>
+          </div>
+
+          <div class="flex items-center gap-gutter-lg">
+            <!-- Interactive Series Toggles -->
+            <div class="hidden sm:flex items-center gap-gutter-md font-label text-label-sm text-on-surface-muted">
+              <button type="button" data-series="cyan" aria-pressed="true" class="sx-series-toggle inline-flex items-center gap-1.5 text-on-surface transition-opacity duration-state-change hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary rounded-sm px-1 py-0.5">
+                <span class="w-2.5 h-0.5 bg-primary"></span>Baseline
+              </button>
+              <button type="button" data-series="violet" aria-pressed="true" class="sx-series-toggle inline-flex items-center gap-1.5 text-on-surface transition-opacity duration-state-change hover:text-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary rounded-sm px-1 py-0.5">
+                <span class="w-2.5 h-0.5 bg-secondary"></span>Suspicious
+              </button>
+              <span class="inline-flex items-center gap-1.5 px-1 py-0.5">
+                <span class="w-2 h-2 rounded-full bg-critical"></span>Critical
+              </span>
+            </div>
+
+            <!-- Time Range Controls (from Component Kit: tabs-horizontal) -->
+            <div data-component-id="tabs-horizontal" data-component-type="tabs" data-component-variant="horizontal">
+              <div role="tablist" aria-label="Time range" class="inline-flex items-center gap-1 p-1 rounded bg-background-secondary border border-outline">
+                <button role="tab" data-range="1h" aria-selected="false" tabindex="-1" class="sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm text-on-surface-muted transition-colors duration-state-change hover:text-on-surface">
+                  <span data-design-text-token="mono-sm">1H</span>
+                </button>
+                <button role="tab" data-range="6h" aria-selected="false" tabindex="-1" class="sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm text-on-surface-muted transition-colors duration-state-change hover:text-on-surface">
+                  <span data-design-text-token="mono-sm">6H</span>
+                </button>
+                <button role="tab" data-range="24h" aria-selected="true" tabindex="0" class="sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm bg-surface-elevated text-primary border border-outline-bright transition-colors duration-state-change">
+                  <span data-design-text-token="mono-sm">24H</span>
+                </button>
+                <button role="tab" data-range="7d" aria-selected="false" tabindex="-1" class="sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm text-on-surface-muted transition-colors duration-state-change hover:text-on-surface">
+                  <span data-design-text-token="mono-sm">7D</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Layered Waveform Visualisation Band -->
+        <div id="sx-chart-container" class="relative rounded-lg bg-background-secondary/80 border border-outline px-gutter-lg pt-gutter-lg pb-gutter-md overflow-hidden select-none">
+          <!-- Floating Interactive Telemetry Tooltip -->
+          <div id="sx-chart-tooltip" role="status" aria-live="polite" class="pointer-events-none absolute top-4 left-4 z-20 opacity-0 transition-opacity duration-150 rounded bg-surface-elevated/95 backdrop-blur-md border border-outline-bright px-3 py-2.5 min-w-[205px]">
+            <div class="flex items-center justify-between gap-4 pb-1.5 mb-1.5 border-b border-outline">
+              <span id="sx-tt-time" class="font-mono text-mono-sm text-on-background tabular-nums">14:22 UTC</span>
+              <span id="sx-tt-tag" class="hidden font-label text-[11px] px-1.5 py-0.5 rounded-full bg-critical-container text-on-critical-container">Critical</span>
+            </div>
+            <div class="flex flex-col gap-1">
+              <div id="sx-tt-cyan-row" class="flex items-center justify-between gap-4">
+                <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-0.5 bg-primary"></span>Baseline
+                </span>
+                <span id="sx-tt-cyan-val" class="font-mono text-mono-sm text-primary tabular-nums">6,420 ev/m</span>
+              </div>
+              <div id="sx-tt-violet-row" class="flex items-center justify-between gap-4">
+                <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-0.5 bg-secondary"></span>Suspicious
+                </span>
+                <span id="sx-tt-violet-val" class="font-mono text-mono-sm text-secondary tabular-nums">1,840 ev/m</span>
+              </div>
+            </div>
+            <p id="sx-tt-note" class="hidden mt-1.5 pt-1.5 border-t border-outline font-body text-[12px] leading-4 text-on-critical-container"></p>
+          </div>
+
+          <svg id="sx-threat-svg" viewBox="0 0 1280 230" class="w-full h-[230px] overflow-visible cursor-crosshair" aria-label="Interactive threat activity waveform chart">
+            <defs>
+              <linearGradient id="sxCyanArea" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#66E6FF" stop-opacity="0.24"></stop>
+                <stop offset="100%" stop-color="#66E6FF" stop-opacity="0.0"></stop>
+              </linearGradient>
+              <linearGradient id="sxVioletArea" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#9B8CFF" stop-opacity="0.28"></stop>
+                <stop offset="100%" stop-color="#9B8CFF" stop-opacity="0.0"></stop>
+              </linearGradient>
+            </defs>
+
+            <!-- Fine Technical Horizontal Grid -->
+            <g stroke="#1E2636" stroke-width="1" stroke-dasharray="3 5">
+              <line x1="0" y1="30" x2="1280" y2="30"></line>
+              <line x1="0" y1="80" x2="1280" y2="80"></line>
+              <line x1="0" y1="130" x2="1280" y2="130"></line>
+              <line x1="0" y1="180" x2="1280" y2="180"></line>
+            </g>
+
+            <!-- Baseline Telemetry Stream -->
+            <g id="sx-series-cyan" class="transition-opacity duration-state-change">
+              <path id="sx-wave-cyan-fill" d="M0 165 C110 155, 190 110, 310 125 C420 138, 510 82, 640 95 C760 108, 840 50, 950 65 C1060 80, 1170 115, 1280 100 L1280 205 L0 205 Z" fill="url(#sxCyanArea)"></path>
+              <path id="sx-wave-cyan-line" d="M0 165 C110 155, 190 110, 310 125 C420 138, 510 82, 640 95 C760 108, 840 50, 950 65 C1060 80, 1170 115, 1280 100" fill="none" stroke="#66E6FF" stroke-width="2" style="--sx-len: 1400;" class="sx-draw-path"></path>
+            </g>
+
+            <!-- Suspicious Activity Stream -->
+            <g id="sx-series-violet" class="transition-opacity duration-state-change">
+              <path id="sx-wave-violet-fill" d="M0 188 C140 185, 240 162, 360 170 C480 178, 580 130, 710 144 C820 155, 895 38, 950 38 C1005 38, 1090 140, 1280 152 L1280 205 L0 205 Z" fill="url(#sxVioletArea)"></path>
+              <path id="sx-wave-violet-line" d="M0 188 C140 185, 240 162, 360 170 C480 178, 580 130, 710 144 C820 155, 895 38, 950 38 C1005 38, 1090 140, 1280 152" fill="none" stroke="#9B8CFF" stroke-width="2" style="--sx-len: 1400;" class="sx-draw-path"></path>
+            </g>
+
+            <!-- Critical & Warning Event Markers -->
+            <g id="sx-marker-critical" class="cursor-pointer">
+              <line id="sx-marker-crit-line" x1="950" y1="16" x2="950" y2="205" stroke="#FF5364" stroke-width="1" stroke-dasharray="3 3"></line>
+              <circle id="sx-marker-crit-halo" cx="950" cy="38" r="9" fill="#FF5364" fill-opacity="0.16" stroke="#FF5364" stroke-width="1"></circle>
+              <circle id="sx-marker-crit-dot" cx="950" cy="38" r="4" fill="#FF5364"></circle>
+            </g>
+            <g id="sx-marker-warning" class="cursor-pointer">
+              <line id="sx-marker-warn-line" x1="605" y1="90" x2="605" y2="205" stroke="#FFB85C" stroke-width="1" stroke-dasharray="3 3"></line>
+              <circle id="sx-marker-warn-dot" cx="605" cy="134" r="4" fill="#FFB85C"></circle>
+            </g>
+
+            <!-- Interactive Crosshair Scrubber & Tracking Dots -->
+            <g id="sx-chart-scrubber" opacity="0" class="pointer-events-none transition-opacity duration-100">
+              <line id="sx-scrub-line" x1="0" y1="12" x2="0" y2="205" stroke="#2D3952" stroke-width="1"></line>
+              <circle id="sx-dot-cyan" cx="0" cy="100" r="4.5" fill="#050609" stroke="#66E6FF" stroke-width="2"></circle>
+              <circle id="sx-dot-violet" cx="0" cy="150" r="4.5" fill="#050609" stroke="#9B8CFF" stroke-width="2"></circle>
+            </g>
+
+            <!-- Monospace Time Axis -->
+            <g id="sx-time-axis" fill="#8993A5" font-family="IBM Plex Mono, monospace" font-size="11">
+              <text x="0" y="224">00:00</text>
+              <text x="256" y="224">04:00</text>
+              <text x="512" y="224">08:00</text>
+              <text x="768" y="224">12:00</text>
+              <text x="1024" y="224">16:00</text>
+              <text x="1240" y="224">24:00</text>
+            </g>
+          </svg>
+        </div>
+      </section>
+
+      <!-- 3. SERVER HEALTH ROW (D. Server Health Graphics — Compact 3-Metric Strip) -->
+      <section id="server-health" class="sx-reveal sx-delay-3 flex flex-col gap-gutter-md">
+        <div class="flex items-baseline justify-between">
+          <h2 class="font-headline text-headline-lg text-on-background">Server Health</h2>
+          <span class="font-mono text-mono-sm text-on-surface-muted">128 nodes</span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 border-y border-outline divide-y md:divide-y-0 md:divide-x divide-outline bg-background-secondary/50">
+          <!-- CPU Utilisation -->
+          <div class="py-gutter-md px-gutter-lg flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-0.5">
+              <span class="font-label text-label-sm text-on-surface-muted">CPU Utilisation</span>
+              <span class="font-display text-headline-lg text-on-background tabular-nums">42.8%</span>
+              <span class="font-mono text-mono-sm text-primary">3.12 GHz avg</span>
+            </div>
+            <svg width="68" height="48" viewBox="0 0 68 48" aria-hidden="true">
+              <rect x="4" y="26" width="5" height="18" rx="2" fill="#1E2636"></rect>
+              <rect x="13" y="20" width="5" height="24" rx="2" fill="#1E2636"></rect>
+              <rect x="22" y="14" width="5" height="30" rx="2" fill="#66E6FF" fill-opacity="0.5"></rect>
+              <rect x="31" y="22" width="5" height="22" rx="2" fill="#66E6FF" fill-opacity="0.7"></rect>
+              <rect x="40" y="10" width="5" height="34" rx="2" fill="#66E6FF"></rect>
+              <rect x="49" y="18" width="5" height="26" rx="2" fill="#66E6FF" fill-opacity="0.8"></rect>
+              <rect x="58" y="24" width="5" height="20" rx="2" fill="#9B8CFF"></rect>
+            </svg>
+          </div>
+
+          <!-- Memory Utilisation -->
+          <div class="py-gutter-md px-gutter-lg flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-0.5">
+              <span class="font-label text-label-sm text-on-surface-muted">Memory Utilisation</span>
+              <span class="font-display text-headline-lg text-on-background tabular-nums">68.4%</span>
+              <span class="font-mono text-mono-sm text-secondary">875 / 1,280 GB</span>
+            </div>
+            <svg width="56" height="56" viewBox="0 0 64 64" class="-rotate-90" aria-hidden="true">
+              <circle cx="32" cy="32" r="24" fill="none" stroke="#1E2636" stroke-width="5"></circle>
+              <circle cx="32" cy="32" r="24" fill="none" stroke="#9B8CFF" stroke-width="5" stroke-dasharray="150.8" stroke-dashoffset="47.6" stroke-linecap="round"></circle>
+            </svg>
+          </div>
+
+          <!-- Disk Usage -->
+          <div class="py-gutter-md px-gutter-lg flex items-center justify-between gap-gutter-md">
+            <div class="flex flex-col gap-0.5">
+              <span class="font-label text-label-sm text-on-surface-muted">Disk Usage</span>
+              <span class="font-display text-headline-lg text-on-background tabular-nums">54.1%</span>
+              <span class="font-mono text-mono-sm text-on-surface-muted">1.84 / 3.40 TB</span>
+            </div>
+            <svg width="56" height="56" viewBox="0 0 64 64" class="-rotate-90" aria-hidden="true">
+              <circle cx="32" cy="32" r="24" fill="none" stroke="#1E2636" stroke-width="5"></circle>
+              <circle cx="32" cy="32" r="24" fill="none" stroke="#66E6FF" stroke-width="5" stroke-dasharray="150.8" stroke-dashoffset="69.2" stroke-linecap="round"></circle>
+              <circle cx="32" cy="32" r="15" fill="none" stroke="#2D3952" stroke-width="2" stroke-dasharray="4 4"></circle>
+            </svg>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. AI INVESTIGATION (E. Neural Evidence Graph + Triage Dossier) -->
+      <section id="ai-investigation" class="sx-reveal sx-delay-4 grid grid-cols-12 gap-gutter-xl items-stretch">
+        <!-- Left: Investigation Dossier (5 cols) -->
+        <div class="col-span-12 lg:col-span-5 rounded-lg bg-surface border border-outline p-gutter-lg flex flex-col justify-between gap-gutter-lg">
+          <div class="flex flex-col gap-gutter-md">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <span class="w-2 h-2 rounded-full bg-secondary"></span>
+                <h2 class="font-headline text-headline-lg text-on-background">AI Investigation</h2>
+              </div>
+              <span data-component-id="badge-critical" data-component-type="badge" data-component-variant="error" role="status" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-critical-container text-on-critical-container font-label text-label-sm">
+                <span class="w-1.5 h-1.5 rounded-full bg-critical"></span>
+                <span data-design-text-token="label-sm">Risk · 92 / 100</span>
+              </span>
+            </div>
+
+            <!-- Identifiers -->
+            <div class="grid grid-cols-2 gap-gutter-md py-gutter-md border-y border-outline">
+              <div>
+                <span class="font-label text-label-sm text-on-surface-muted block">Incident ID</span>
+                <span class="font-mono text-mono-md text-primary tabular-nums">INC-2026-0842</span>
+              </div>
+              <div>
+                <span class="font-label text-label-sm text-on-surface-muted block">Hostname</span>
+                <span class="font-mono text-mono-md text-on-surface">prod-auth-eu-03.internal</span>
+              </div>
+            </div>
+
+            <!-- Investigation Findings -->
+            <div class="flex flex-col gap-1.5">
+              <span class="font-label text-label-sm text-on-surface-muted">Investigation Findings</span>
+              <p class="font-body text-body-md text-on-surface text-pretty">
+                Correlated 142 failed SSH attempts from <span class="font-mono text-mono-sm text-primary">185.220.101.44</span> with an anomalous outbound <span class="font-mono text-mono-sm text-secondary">curl</span> execution under <span class="font-mono text-mono-sm text-on-surface">svc-deploy</span>, followed by an unauthorized <span class="font-mono text-mono-sm text-critical">nftables</span> rule modification.
+              </p>
+            </div>
+          </div>
+
+          <!-- Recommended Next Action -->
+          <div class="flex flex-col gap-gutter-sm pt-gutter-md border-t border-outline">
+            <span class="font-label text-label-sm text-on-surface-muted">Recommended Next Action</span>
+            <div class="flex flex-wrap items-center gap-gutter-sm">
+              <button id="sx-isolate-btn" data-component-id="button-with-icon" data-component-type="button" data-component-variant="with-icon" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-on-primary-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                <span class="material-symbols-outlined text-[16px]" aria-hidden="true">shield</span>
+                <span id="sx-isolate-label" data-design-text-token="label-lg">Isolate host &amp; revoke token</span>
+              </button>
+              <button data-component-id="button-secondary" data-component-type="button" data-component-variant="secondary" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm rounded bg-background-secondary border border-outline-bright text-on-surface font-label text-label-lg transition-colors duration-state-change ease-state-change hover:bg-surface-elevated focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                <span data-design-text-token="label-lg">Inspect timeline</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: E. Evidence Relationship Graphic (7 cols) -->
+        <div class="col-span-12 lg:col-span-7 rounded-lg bg-background-secondary border border-outline p-gutter-lg relative overflow-hidden flex flex-col justify-between">
+          <div class="flex items-center justify-between">
+            <span class="font-label text-label-lg text-on-surface">Evidence Relationship Graph</span>
+            <span class="font-mono text-mono-sm text-secondary">6 correlated artifacts · 96% confidence</span>
+          </div>
+
+          <svg viewBox="0 0 720 260" class="w-full h-[250px] my-auto overflow-visible" aria-label="AI investigation evidence relationship neural graph">
+            <defs>
+              <radialGradient id="sxAiGlow" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#9B8CFF" stop-opacity="0.25"></stop>
+                <stop offset="100%" stop-color="#9B8CFF" stop-opacity="0"></stop>
+              </radialGradient>
+            </defs>
+            <circle cx="360" cy="130" r="145" fill="url(#sxAiGlow)"></circle>
+
+            <!-- Synaptic Connections -->
+            <g fill="none" stroke-width="1.3">
+              <path d="M90 130 C150 130, 175 75, 240 75" stroke="#66E6FF" stroke-opacity="0.6"></path>
+              <path d="M90 130 C150 130, 175 185, 240 185" stroke="#9B8CFF" stroke-opacity="0.65"></path>
+              <path d="M240 75 C315 75, 340 130, 415 130" stroke="#9B8CFF" stroke-opacity="0.8"></path>
+              <path d="M240 185 C315 185, 340 130, 415 130" stroke="#FF5364" stroke-opacity="0.75"></path>
+              <path d="M415 130 C490 130, 525 75, 610 75" stroke="#FF5364" stroke-opacity="0.8"></path>
+              <path d="M415 130 C490 130, 525 185, 610 185" stroke="#66E6FF" stroke-opacity="0.5"></path>
+            </g>
+
+            <!-- Edge Confidence Labels -->
+            <g fill="#8993A5" font-family="IBM Plex Mono, monospace" font-size="10">
+              <text x="155" y="92">0.94</text>
+              <text x="155" y="176">0.89</text>
+              <text x="325" y="95">0.96</text>
+              <text x="325" y="172" fill="#FFDAD6">0.98</text>
+              <text x="515" y="95" fill="#FFDAD6">0.92</text>
+            </g>
+
+            <!-- Evidence Nodes -->
+            <g transform="translate(90, 130)">
+              <circle r="20" fill="#111722" stroke="#66E6FF" stroke-width="1.5"></circle>
+              <text x="0" y="34" text-anchor="middle" fill="#F4F5FA" font-family="IBM Plex Mono, monospace" font-size="11">185.220.101.44</text>
+              <text x="0" y="4" text-anchor="middle" fill="#66E6FF" font-family="Inter, sans-serif" font-size="11" font-weight="500">IP</text>
+            </g>
+
+            <g transform="translate(240, 75)">
+              <circle r="17" fill="#111722" stroke="#9B8CFF" stroke-width="1.4"></circle>
+              <text x="0" y="-26" text-anchor="middle" fill="#E5DEFF" font-family="IBM Plex Mono, monospace" font-size="11">sshd:22</text>
+              <text x="0" y="4" text-anchor="middle" fill="#9B8CFF" font-family="Inter, sans-serif" font-size="11" font-weight="500">AUTH</text>
+            </g>
+
+            <g transform="translate(240, 185)">
+              <circle r="17" fill="#111722" stroke="#9B8CFF" stroke-width="1.4"></circle>
+              <text x="0" y="32" text-anchor="middle" fill="#E5DEFF" font-family="IBM Plex Mono, monospace" font-size="11">svc-deploy</text>
+              <text x="0" y="4" text-anchor="middle" fill="#9B8CFF" font-family="Inter, sans-serif" font-size="11" font-weight="500">UID</text>
+            </g>
+
+            <!-- Central Correlation Hub -->
+            <g transform="translate(415, 130)">
+              <circle r="28" fill="none" stroke="#9B8CFF" stroke-opacity="0.28" stroke-width="1"></circle>
+              <circle r="24" fill="#1E1938" stroke="#9B8CFF" stroke-width="1.8"></circle>
+              <text x="0" y="4" text-anchor="middle" fill="#F4F5FA" font-family="Inter, sans-serif" font-size="11" font-weight="600">CORR</text>
+              <text x="0" y="42" text-anchor="middle" fill="#8993A5" font-family="IBM Plex Mono, monospace" font-size="10">SentinelX AI</text>
+            </g>
+
+            <g transform="translate(610, 75)">
+              <circle r="19" fill="#321018" stroke="#FF5364" stroke-width="1.5"></circle>
+              <text x="0" y="-26" text-anchor="middle" fill="#FFDAD6" font-family="IBM Plex Mono, monospace" font-size="11">nftables</text>
+              <text x="0" y="4" text-anchor="middle" fill="#FF5364" font-family="Inter, sans-serif" font-size="11" font-weight="500">FW</text>
+            </g>
+
+            <g transform="translate(610, 185)">
+              <circle r="17" fill="#111722" stroke="#66E6FF" stroke-width="1.3"></circle>
+              <text x="0" y="32" text-anchor="middle" fill="#F4F5FA" font-family="IBM Plex Mono, monospace" font-size="11">prod-auth-eu-03</text>
+              <text x="0" y="4" text-anchor="middle" fill="#66E6FF" font-family="Inter, sans-serif" font-size="11" font-weight="500">HOST</text>
+            </g>
+          </svg>
+        </div>
+      </section>
+
+      <!-- 5. RECENT EVENTS + PENDING RESPONSE APPROVALS -->
+      <section class="sx-reveal sx-delay-5 grid grid-cols-12 gap-gutter-xl items-start">
+
+        <!-- Left: Recent Events Stream (7 cols) -->
+        <div id="recent-events" class="col-span-12 lg:col-span-7 flex flex-col gap-gutter-md">
+          <div class="flex flex-wrap items-center justify-between gap-gutter-md">
+            <h2 class="font-headline text-headline-lg text-on-background">Recent Events</h2>
+
+            <!-- Severity Filter Controls -->
+            <div role="tablist" aria-label="Filter events by severity" class="inline-flex items-center gap-1 p-1 rounded bg-background-secondary border border-outline">
+              <button type="button" role="tab" data-severity-filter="all" aria-selected="true" class="sx-event-filter px-2.5 py-1 rounded-sm font-label text-label-sm bg-surface-elevated text-on-background border border-outline-bright transition-colors duration-state-change">All</button>
+              <button type="button" role="tab" data-severity-filter="critical" aria-selected="false" class="sx-event-filter px-2.5 py-1 rounded-sm font-label text-label-sm text-on-surface-muted hover:text-on-surface transition-colors duration-state-change">Critical</button>
+              <button type="button" role="tab" data-severity-filter="warning" aria-selected="false" class="sx-event-filter px-2.5 py-1 rounded-sm font-label text-label-sm text-on-surface-muted hover:text-on-surface transition-colors duration-state-change">Warning</button>
+            </div>
+          </div>
+
+          <div class="rounded-lg bg-background-secondary/60 border border-outline divide-y divide-outline overflow-hidden">
+            <!-- Event 1 -->
+            <div data-severity="critical" class="sx-event-row group cursor-pointer px-gutter-lg py-gutter-md hover:bg-surface/70 transition-colors duration-state-change">
+              <div class="flex items-start justify-between gap-gutter-md">
+                <div class="flex items-start gap-3 min-w-0">
+                  <span class="w-1 self-stretch rounded-full bg-critical shrink-0 mt-0.5"></span>
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-title text-title-sm text-on-background">Suspicious process execution</span>
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-critical-container text-on-critical-container font-label text-[11px]">
+                        <span class="w-1.5 h-1.5 rounded-full bg-critical"></span>Critical
+                      </span>
+                    </div>
+                    <p class="font-body text-body-sm text-on-surface-muted">
+                      Unsigned binary <span class="font-mono text-mono-sm text-on-surface">/tmp/.cache/kworker</span> spawned under <span class="font-mono text-mono-sm text-on-surface">svc-deploy</span>
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-col items-end gap-0.5 shrink-0 text-right">
+                  <span class="font-mono text-mono-sm text-primary">prod-auth-eu-03.internal</span>
+                  <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums">02:34:18 UTC</span>
+                </div>
+              </div>
+              <!-- Expandable Telemetry Detail -->
+              <div class="sx-event-detail hidden mt-3 pt-3 ml-4 border-t border-outline flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4 font-mono text-mono-sm text-on-surface-muted">
+                  <span>PID: <span class="text-on-surface">41892</span></span>
+                  <span>Parent: <span class="text-on-surface">sshd (22)</span></span>
+                  <span>Incident: <span class="text-primary">INC-2026-0842</span></span>
+                </div>
+                <a href="#ai-investigation" class="font-label text-label-sm text-primary hover:underline">View in AI Investigation →</a>
+              </div>
+            </div>
+
+            <!-- Event 2 -->
+            <div data-severity="warning" class="sx-event-row group cursor-pointer px-gutter-lg py-gutter-md hover:bg-surface/70 transition-colors duration-state-change">
+              <div class="flex items-start justify-between gap-gutter-md">
+                <div class="flex items-start gap-3 min-w-0">
+                  <span class="w-1 self-stretch rounded-full bg-warning shrink-0 mt-0.5"></span>
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-title text-title-sm text-on-background">Firewall configuration change</span>
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-[11px]">
+                        <span class="w-1.5 h-1.5 rounded-full bg-warning"></span>Warning
+                      </span>
+                    </div>
+                    <p class="font-body text-body-sm text-on-surface-muted">
+                      Egress rule <span class="font-mono text-mono-sm text-on-surface">#412</span> modified outside scheduled change window
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-col items-end gap-0.5 shrink-0 text-right">
+                  <span class="font-mono text-mono-sm text-primary">edge-fw-us-east-01</span>
+                  <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums">02:31:04 UTC</span>
+                </div>
+              </div>
+              <div class="sx-event-detail hidden mt-3 pt-3 ml-4 border-t border-outline flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4 font-mono text-mono-sm text-on-surface-muted">
+                  <span>Rule: <span class="text-on-surface">nftables/egress-412</span></span>
+                  <span>Actor: <span class="text-on-surface">netops-cli</span></span>
+                </div>
+                <button type="button" class="sx-ack-btn font-label text-label-sm text-primary hover:underline">Acknowledge</button>
+              </div>
+            </div>
+
+            <!-- Event 3 -->
+            <div data-severity="critical" class="sx-event-row group cursor-pointer px-gutter-lg py-gutter-md hover:bg-surface/70 transition-colors duration-state-change">
+              <div class="flex items-start justify-between gap-gutter-md">
+                <div class="flex items-start gap-3 min-w-0">
+                  <span class="w-1 self-stretch rounded-full bg-critical shrink-0 mt-0.5"></span>
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-title text-title-sm text-on-background">Failed SSH authentication</span>
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-critical-container text-on-critical-container font-label text-[11px]">
+                        <span class="w-1.5 h-1.5 rounded-full bg-critical"></span>Critical
+                      </span>
+                    </div>
+                    <p class="font-body text-body-sm text-on-surface-muted">
+                      142 consecutive rejections from <span class="font-mono text-mono-sm text-on-surface">185.220.101.44</span> within 90s
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-col items-end gap-0.5 shrink-0 text-right">
+                  <span class="font-mono text-mono-sm text-primary">prod-auth-eu-03.internal</span>
+                  <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums">02:28:49 UTC</span>
+                </div>
+              </div>
+              <div class="sx-event-detail hidden mt-3 pt-3 ml-4 border-t border-outline flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4 font-mono text-mono-sm text-on-surface-muted">
+                  <span>Source: <span class="text-on-surface">185.220.101.44</span></span>
+                  <span>Port: <span class="text-on-surface">22/tcp</span></span>
+                  <span>Incident: <span class="text-primary">INC-2026-0842</span></span>
+                </div>
+                <a href="#ai-investigation" class="font-label text-label-sm text-primary hover:underline">View in AI Investigation →</a>
+              </div>
+            </div>
+
+            <!-- Event 4 -->
+            <div data-severity="warning" class="sx-event-row group cursor-pointer px-gutter-lg py-gutter-md hover:bg-surface/70 transition-colors duration-state-change">
+              <div class="flex items-start justify-between gap-gutter-md">
+                <div class="flex items-start gap-3 min-w-0">
+                  <span class="w-1 self-stretch rounded-full bg-warning shrink-0 mt-0.5"></span>
+                  <div class="flex flex-col gap-0.5 min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span class="font-title text-title-sm text-on-background">Invalid username probe</span>
+                      <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warning-container text-on-warning-container font-label text-[11px]">
+                        <span class="w-1.5 h-1.5 rounded-full bg-warning"></span>Warning
+                      </span>
+                    </div>
+                    <p class="font-body text-body-sm text-on-surface-muted">
+                      Repeated authentication probes targeting non-existent service accounts
+                    </p>
+                  </div>
+                </div>
+                <div class="flex flex-col items-end gap-0.5 shrink-0 text-right">
+                  <span class="font-mono text-mono-sm text-primary">bastion-eu-west-02</span>
+                  <span class="font-mono text-mono-sm text-on-surface-muted tabular-nums">02:19:12 UTC</span>
+                </div>
+              </div>
+              <div class="sx-event-detail hidden mt-3 pt-3 ml-4 border-t border-outline flex flex-wrap items-center justify-between gap-3">
+                <div class="flex flex-wrap items-center gap-4 font-mono text-mono-sm text-on-surface-muted">
+                  <span>Attempts: <span class="text-on-surface">38</span></span>
+                  <span>Action: <span class="text-success">Rate-limited</span></span>
+                </div>
+                <button type="button" class="sx-ack-btn font-label text-label-sm text-primary hover:underline">Acknowledge</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Pending Response Approvals (5 cols) -->
+        <div id="response-status" class="col-span-12 lg:col-span-5 flex flex-col gap-gutter-md">
+          <div class="flex items-baseline justify-between">
+            <h2 class="font-headline text-headline-lg text-on-background">Pending Approvals</h2>
+            <span class="font-mono text-mono-sm text-on-surface-muted">26 playbooks · 24h</span>
+          </div>
+
+          <div class="rounded-lg bg-surface border border-outline p-gutter-lg flex flex-col gap-gutter-lg">
+            <!-- Actionable Pending Item -->
+            <div id="sx-pending-card" class="flex flex-col gap-gutter-sm pb-gutter-md border-b border-outline">
+              <div class="flex items-center justify-between gap-2">
+                <span class="inline-flex items-center gap-1.5 font-label text-label-sm text-critical">
+                  <span class="w-1.5 h-1.5 rounded-full bg-critical"></span>
+                  Awaiting operator sign-off
+                </span>
+                <span class="font-mono text-mono-sm text-on-surface-muted">INC-2026-0842</span>
+              </div>
+              <p class="font-body text-body-md text-on-surface">
+                Isolate <span class="font-mono text-mono-sm text-primary">prod-auth-eu-03.internal</span> and revoke <span class="font-mono text-mono-sm text-on-surface">svc-deploy</span> token.
+              </p>
+              <div class="pt-1">
+                <button id="sx-approve-btn" type="button" class="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-1.5 rounded bg-primary text-on-primary font-label text-label-sm transition-colors duration-state-change hover:bg-on-primary-container focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+                  Approve containment
+                </button>
+              </div>
+            </div>
+
+            <!-- Concise Pipeline Summary -->
+            <div class="grid grid-cols-2 gap-gutter-md">
+              <div class="flex items-center justify-between">
+                <span class="inline-flex items-center gap-2 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-2 rounded-full bg-critical"></span>Pending
+                </span>
+                <span id="sx-pending-count" class="font-mono text-mono-md text-on-background tabular-nums">1</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="inline-flex items-center gap-2 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-2 rounded-full bg-warning"></span>Approved
+                </span>
+                <span id="sx-approved-count" class="font-mono text-mono-md text-on-background tabular-nums">2</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="inline-flex items-center gap-2 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-2 rounded-full bg-primary"></span>Executed
+                </span>
+                <span class="font-mono text-mono-md text-on-background tabular-nums">4</span>
+              </div>
+              <div class="flex items-center justify-between">
+                <span class="inline-flex items-center gap-2 font-label text-label-sm text-on-surface-muted">
+                  <span class="w-2 h-2 rounded-full bg-success"></span>Verified
+                </span>
+                <span class="font-mono text-mono-md text-success tabular-nums">18</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Interactive Telemetry & Ambient Particle Field -->
+  <script>
+    (function () {
+      var prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      // 1. Restrained Ambient Particle Field (G)
+      var canvas = document.getElementById('sx-particle-canvas');
+      if (canvas && !prefersReduced) {
+        var ctx = canvas.getContext('2d');
+        var particles = [];
+        var resize = function () {
+          canvas.width = window.innerWidth;
+          canvas.height = window.innerHeight;
+        };
+        resize();
+        window.addEventListener('resize', resize);
+
+        for (var i = 0; i < 18; i++) {
+          particles.push({
+            x: Math.random() * canvas.width,
+            y: Math.random() * canvas.height,
+            r: Math.random() * 1.2 + 0.5,
+            vx: (Math.random() - 0.5) * 0.14,
+            vy: (Math.random() - 0.5) * 0.14,
+            color: i % 3 === 0 ? 'rgba(155, 140, 255, 0.35)' : 'rgba(102, 230, 255, 0.32)'
+          });
+        }
+
+        var tick = function () {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          for (var j = 0; j < particles.length; j++) {
+            var p = particles[j];
+            p.x += p.vx;
+            p.y += p.vy;
+            if (p.x < 0) p.x = canvas.width;
+            if (p.x > canvas.width) p.x = 0;
+            if (p.y < 0) p.y = canvas.height;
+            if (p.y > canvas.height) p.y = 0;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fillStyle = p.color;
+            ctx.fill();
+          }
+          requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      }
+
+      // 2. Interactive Threat Activity Chart (Timeframes, Series Toggles, Crosshair Scrubber & Markers)
+      var rangeData = {
+        '1h': {
+          cyan: 'M0 175 C160 165, 280 145, 420 150 C560 155, 720 120, 880 132 C1020 140, 1140 110, 1280 122',
+          violet: 'M0 192 C180 188, 340 175, 520 178 C680 182, 820 140, 950 108 C1080 135, 1180 170, 1280 168',
+          labels: ['01:35', '01:45', '01:55', '02:05', '02:15', '02:35'],
+          crit: { x: 950, y: 108, time: '02:20 UTC', note: 'prod-auth-eu-03 · SSH brute-force burst' },
+          warn: { x: 690, y: 158, time: '02:07 UTC', note: 'bastion-eu-west-02 · Invalid username probe' },
+          formatTime: function (pct) {
+            var totalMins = 95 + Math.round(pct * 60);
+            var h = String(Math.floor(totalMins / 60)).padStart(2, '0');
+            var m = String(totalMins % 60).padStart(2, '0');
+            return h + ':' + m + ' UTC';
+          },
+          maxEv: 4800
+        },
+        '6h': {
+          cyan: 'M0 160 C140 140, 260 155, 390 115 C520 78, 660 120, 800 100 C940 80, 1100 130, 1280 110',
+          violet: 'M0 186 C150 180, 310 160, 470 152 C640 144, 810 75, 950 68 C1090 85, 1180 155, 1280 158',
+          labels: ['20:30', '21:40', '22:50', '00:00', '01:10', '02:30'],
+          crit: { x: 950, y: 68, time: '01:02 UTC', note: 'prod-auth-eu-03 · Unsigned kworker spawn' },
+          warn: { x: 470, y: 152, time: '22:42 UTC', note: 'edge-fw-us-east-01 · Egress rule #412 edit' },
+          formatTime: function (pct) {
+            var totalMins = (20 * 60 + 30 + Math.round(pct * 360)) % 1440;
+            var h = String(Math.floor(totalMins / 60)).padStart(2, '0');
+            var m = String(totalMins % 60).padStart(2, '0');
+            return h + ':' + m + ' UTC';
+          },
+          maxEv: 7200
+        },
+        '24h': {
+          cyan: 'M0 165 C110 155, 190 110, 310 125 C420 138, 510 82, 640 95 C760 108, 840 50, 950 65 C1060 80, 1170 115, 1280 100',
+          violet: 'M0 188 C140 185, 240 162, 360 170 C480 178, 580 130, 710 144 C820 155, 895 38, 950 38 C1005 38, 1090 140, 1280 152',
+          labels: ['00:00', '04:00', '08:00', '12:00', '16:00', '24:00'],
+          crit: { x: 950, y: 38, time: '14:22 UTC', note: 'prod-auth-eu-03 · SSH & nftables spike' },
+          warn: { x: 605, y: 134, time: '11:20 UTC', note: 'edge-fw-us-east-01 · Egress rule modified' },
+          formatTime: function (pct) {
+            var totalMins = Math.min(1439, Math.round(pct * 1440));
+            var h = String(Math.floor(totalMins / 60)).padStart(2, '0');
+            var m = String(totalMins % 60).padStart(2, '0');
+            return h + ':' + m + ' UTC';
+          },
+          maxEv: 9600
+        },
+        '7d': {
+          cyan: 'M0 145 C140 120, 270 85, 410 105 C540 125, 690 65, 840 82 C990 100, 1140 75, 1280 85',
+          violet: 'M0 180 C150 170, 290 130, 440 145 C600 160, 760 55, 950 52 C1100 62, 1190 135, 1280 140',
+          labels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sun'],
+          crit: { x: 950, y: 52, time: 'Fri · 14:22', note: 'prod-auth-eu-03 · Escalated intrusion' },
+          warn: { x: 440, y: 145, time: 'Wed · 09:15', note: 'db-replica-ap-02 · DNS TXT anomaly' },
+          formatTime: function (pct) {
+            var days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+            var idx = Math.min(6, Math.floor(pct * 7));
+            var hr = String(Math.floor(((pct * 7) % 1) * 24)).padStart(2, '0');
+            return days[idx] + ' · ' + hr + ':00';
+          },
+          maxEv: 14200
+        }
+      };
+
+      var currentRange = '24h';
+      var seriesVisible = { cyan: true, violet: true };
+      var tabs = document.querySelectorAll('.sx-range-tab');
+      var seriesToggles = document.querySelectorAll('.sx-series-toggle');
+      var cyanGroup = document.getElementById('sx-series-cyan');
+      var violetGroup = document.getElementById('sx-series-violet');
+      var cyanLine = document.getElementById('sx-wave-cyan-line');
+      var cyanFill = document.getElementById('sx-wave-cyan-fill');
+      var violetLine = document.getElementById('sx-wave-violet-line');
+      var violetFill = document.getElementById('sx-wave-violet-fill');
+      var timeAxis = document.getElementById('sx-time-axis');
+
+      var critLine = document.getElementById('sx-marker-crit-line');
+      var critHalo = document.getElementById('sx-marker-crit-halo');
+      var critDot = document.getElementById('sx-marker-crit-dot');
+      var warnLine = document.getElementById('sx-marker-warn-line');
+      var warnDot = document.getElementById('sx-marker-warn-dot');
+
+      var threatSvg = document.getElementById('sx-threat-svg');
+      var chartContainer = document.getElementById('sx-chart-container');
+      var scrubber = document.getElementById('sx-chart-scrubber');
+      var scrubLine = document.getElementById('sx-scrub-line');
+      var dotCyan = document.getElementById('sx-dot-cyan');
+      var dotViolet = document.getElementById('sx-dot-violet');
+      var tooltip = document.getElementById('sx-chart-tooltip');
+      var ttTime = document.getElementById('sx-tt-time');
+      var ttTag = document.getElementById('sx-tt-tag');
+      var ttCyanRow = document.getElementById('sx-tt-cyan-row');
+      var ttVioletRow = document.getElementById('sx-tt-violet-row');
+      var ttCyanVal = document.getElementById('sx-tt-cyan-val');
+      var ttVioletVal = document.getElementById('sx-tt-violet-val');
+      var ttNote = document.getElementById('sx-tt-note');
+
+      var getYAtX = function (pathEl, targetX) {
+        if (!pathEl || !pathEl.getTotalLength) return 150;
+        var len = pathEl.getTotalLength();
+        var lo = 0;
+        var hi = len;
+        for (var k = 0; k < 14; k++) {
+          var mid = (lo + hi) * 0.5;
+          var pt = pathEl.getPointAtLength(mid);
+          if (pt.x < targetX) lo = mid;
+          else hi = mid;
+        }
+        return pathEl.getPointAtLength((lo + hi) * 0.5).y;
+      };
+
+      var yToEvents = function (y, maxEv) {
+        var norm = Math.max(0.04, Math.min(1, (205 - y) / 175));
+        return Math.round(norm * maxEv).toLocaleString('en-US') + ' ev/m';
+      };
+
+      var updateScrubberAtX = function (svgX) {
+        var d = rangeData[currentRange];
+        if (!d || !scrubber || !tooltip || !chartContainer) return;
+        var clampedX = Math.max(0, Math.min(1280, svgX));
+        var yCyan = getYAtX(cyanLine, clampedX);
+        var yViolet = getYAtX(violetLine, clampedX);
+
+        scrubber.setAttribute('opacity', '1');
+        scrubLine.setAttribute('x1', clampedX);
+        scrubLine.setAttribute('x2', clampedX);
+        dotCyan.setAttribute('cx', clampedX);
+        dotCyan.setAttribute('cy', yCyan);
+        dotCyan.setAttribute('opacity', seriesVisible.cyan ? '1' : '0');
+        dotViolet.setAttribute('cx', clampedX);
+        dotViolet.setAttribute('cy', yViolet);
+        dotViolet.setAttribute('opacity', seriesVisible.violet ? '1' : '0');
+
+        var nearCrit = Math.abs(clampedX - d.crit.x) < 26;
+        var nearWarn = !nearCrit && Math.abs(clampedX - d.warn.x) < 24;
+
+        if (nearCrit) {
+          ttTime.textContent = d.crit.time;
+          ttTag.textContent = 'Critical';
+          ttTag.className = 'font-label text-[11px] px-1.5 py-0.5 rounded-full bg-critical-container text-on-critical-container';
+          ttTag.classList.remove('hidden');
+          ttNote.textContent = d.crit.note;
+          ttNote.className = 'mt-1.5 pt-1.5 border-t border-outline font-body text-[12px] leading-4 text-on-critical-container';
+          ttNote.classList.remove('hidden');
+        } else if (nearWarn) {
+          ttTime.textContent = d.warn.time;
+          ttTag.textContent = 'Warning';
+          ttTag.className = 'font-label text-[11px] px-1.5 py-0.5 rounded-full bg-warning-container text-on-warning-container';
+          ttTag.classList.remove('hidden');
+          ttNote.textContent = d.warn.note;
+          ttNote.className = 'mt-1.5 pt-1.5 border-t border-outline font-body text-[12px] leading-4 text-on-warning-container';
+          ttNote.classList.remove('hidden');
+        } else {
+          ttTime.textContent = d.formatTime(clampedX / 1280);
+          ttTag.classList.add('hidden');
+          ttNote.classList.add('hidden');
+        }
+
+        ttCyanRow.style.display = seriesVisible.cyan ? 'flex' : 'none';
+        ttVioletRow.style.display = seriesVisible.violet ? 'flex' : 'none';
+        ttCyanVal.textContent = yToEvents(yCyan, d.maxEv);
+        ttVioletVal.textContent = yToEvents(yViolet, d.maxEv);
+
+        var rect = chartContainer.getBoundingClientRect();
+        var pxX = (clampedX / 1280) * rect.width;
+        var flipLeft = pxX > rect.width * 0.72;
+        tooltip.style.left = (flipLeft ? Math.max(16, pxX - 228) : Math.min(rect.width - 224, pxX + 18)) + 'px';
+        tooltip.classList.remove('opacity-0');
+        tooltip.classList.add('opacity-100');
+      };
+
+      var hideScrubber = function () {
+        if (scrubber) scrubber.setAttribute('opacity', '0');
+        if (tooltip) {
+          tooltip.classList.remove('opacity-100');
+          tooltip.classList.add('opacity-0');
+        }
+      };
+
+      if (threatSvg) {
+        threatSvg.addEventListener('pointermove', function (e) {
+          var rect = threatSvg.getBoundingClientRect();
+          if (!rect.width) return;
+          var svgX = ((e.clientX - rect.left) / rect.width) * 1280;
+          updateScrubberAtX(svgX);
+        });
+        threatSvg.addEventListener('pointerleave', hideScrubber);
+      }
+
+      var critMarkerEl = document.getElementById('sx-marker-critical');
+      var warnMarkerEl = document.getElementById('sx-marker-warning');
+      if (critMarkerEl) {
+        critMarkerEl.addEventListener('click', function () {
+          updateScrubberAtX(rangeData[currentRange].crit.x);
+        });
+      }
+      if (warnMarkerEl) {
+        warnMarkerEl.addEventListener('click', function () {
+          updateScrubberAtX(rangeData[currentRange].warn.x);
+        });
+      }
+
+      seriesToggles.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var s = btn.getAttribute('data-series');
+          seriesVisible[s] = !seriesVisible[s];
+          btn.setAttribute('aria-pressed', String(seriesVisible[s]));
+          btn.style.opacity = seriesVisible[s] ? '1' : '0.35';
+          if (s === 'cyan' && cyanGroup) cyanGroup.style.opacity = seriesVisible[s] ? '1' : '0';
+          if (s === 'violet' && violetGroup) violetGroup.style.opacity = seriesVisible[s] ? '1' : '0';
+        });
+      });
+
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var key = tab.getAttribute('data-range');
+          var d = rangeData[key];
+          if (!d) return;
+          currentRange = key;
+
+          tabs.forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.setAttribute('tabindex', '-1');
+            t.className = 'sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm text-on-surface-muted transition-colors duration-state-change hover:text-on-surface';
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.setAttribute('tabindex', '0');
+          tab.className = 'sx-range-tab px-3 py-1 rounded-sm font-mono text-mono-sm bg-surface-elevated text-primary border border-outline-bright transition-colors duration-state-change';
+
+          if (cyanLine && cyanFill) {
+            cyanLine.setAttribute('d', d.cyan);
+            cyanFill.setAttribute('d', d.cyan + ' L1280 205 L0 205 Z');
+          }
+          if (violetLine && violetFill) {
+            violetLine.setAttribute('d', d.violet);
+            violetFill.setAttribute('d', d.violet + ' L1280 205 L0 205 Z');
+          }
+          if (critLine && critHalo && critDot) {
+            critLine.setAttribute('x1', d.crit.x);
+            critLine.setAttribute('x2', d.crit.x);
+            critHalo.setAttribute('cx', d.crit.x);
+            critHalo.setAttribute('cy', d.crit.y);
+            critDot.setAttribute('cx', d.crit.x);
+            critDot.setAttribute('cy', d.crit.y);
+          }
+          if (warnLine && warnDot) {
+            warnLine.setAttribute('x1', d.warn.x);
+            warnLine.setAttribute('x2', d.warn.x);
+            warnDot.setAttribute('cx', d.warn.x);
+            warnDot.setAttribute('cy', d.warn.y);
+          }
+          if (timeAxis) {
+            var texts = timeAxis.querySelectorAll('text');
+            d.labels.forEach(function (lbl, idx) {
+              if (texts[idx]) texts[idx].textContent = lbl;
+            });
+          }
+          hideScrubber();
+        });
+      });
+
+      // 3. Interactive AI Containment & Approval Action
+      var isolateBtn = document.getElementById('sx-isolate-btn');
+      var isolateLabel = document.getElementById('sx-isolate-label');
+      var approveBtn = document.getElementById('sx-approve-btn');
+      var pendingCount = document.getElementById('sx-pending-count');
+      var approvedCount = document.getElementById('sx-approved-count');
+
+      var completeContainment = function () {
+        if (isolateBtn && isolateLabel) {
+          isolateBtn.disabled = true;
+          isolateBtn.classList.remove('bg-primary', 'hover:bg-on-primary-container', 'text-on-primary');
+          isolateBtn.classList.add('bg-success-container', 'text-on-success-container', 'border', 'border-success');
+          isolateLabel.textContent = 'Host isolated · Token revoked';
+        }
+        if (approveBtn) {
+          approveBtn.disabled = true;
+          approveBtn.classList.remove('bg-primary', 'hover:bg-on-primary-container', 'text-on-primary');
+          approveBtn.classList.add('bg-success-container', 'text-on-success-container', 'border', 'border-success');
+          approveBtn.textContent = 'Containment approved';
+        }
+        if (pendingCount) pendingCount.textContent = '0';
+        if (approvedCount) approvedCount.textContent = '3';
+      };
+
+      if (isolateBtn) isolateBtn.addEventListener('click', completeContainment);
+      if (approveBtn) approveBtn.addEventListener('click', completeContainment);
+
+      // 4. Interactive Recent Events Filtering, Expansion & Acknowledgement
+      var eventFilters = document.querySelectorAll('.sx-event-filter');
+      var eventRows = document.querySelectorAll('.sx-event-row');
+      var ackButtons = document.querySelectorAll('.sx-ack-btn');
+
+      eventFilters.forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var filter = btn.getAttribute('data-severity-filter');
+          eventFilters.forEach(function (b) {
+            b.setAttribute('aria-selected', 'false');
+            b.className = 'sx-event-filter px-2.5 py-1 rounded-sm font-label text-label-sm text-on-surface-muted hover:text-on-surface transition-colors duration-state-change';
+          });
+          btn.setAttribute('aria-selected', 'true');
+          btn.className = 'sx-event-filter px-2.5 py-1 rounded-sm font-label text-label-sm bg-surface-elevated text-on-background border border-outline-bright transition-colors duration-state-change';
+
+          eventRows.forEach(function (row) {
+            var sev = row.getAttribute('data-severity');
+            row.style.display = (filter === 'all' || sev === filter) ? '' : 'none';
+          });
+        });
+      });
+
+      eventRows.forEach(function (row) {
+        row.addEventListener('click', function (e) {
+          if (e.target.closest('a, button')) return;
+          var detail = row.querySelector('.sx-event-detail');
+          if (detail) detail.classList.toggle('hidden');
+        });
+      });
+
+      ackButtons.forEach(function (btn) {
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          btn.disabled = true;
+          btn.textContent = 'Acknowledged';
+          btn.classList.remove('text-primary', 'hover:underline');
+          btn.classList.add('text-success');
+          var row = btn.closest('.sx-event-row');
+          if (row) row.classList.add('opacity-60');
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>
