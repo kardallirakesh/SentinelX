@@ -1,7 +1,7 @@
 import asyncio
 from datetime import datetime
 from sqlalchemy import select
-from app.agents.investigation import investigate
+from app.agents.investigation_agent import run_investigation, InvestigationInput
 from app.db.models import AgentRun, Incident, IncidentEvent, Investigation, SecurityEvent
 from app.db.session import SessionLocal
 from app.ws.hub import dashboard_hub
@@ -62,7 +62,9 @@ async def run_investigation(incident_id: str) -> None:
             ],
         }
         try:
-            report, model = await investigate(bundle)
+            output = await run_investigation(InvestigationInput(evidence_bundle=bundle))
+            report = output.report
+            model = output.model
             run.status = "completed"
             run.step = "report ready"
             run.output = report

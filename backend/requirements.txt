@@ -4,6 +4,7 @@ pydantic==2.11.5
 pydantic-settings==2.9.1
 sqlalchemy[asyncio]==2.0.41
 asyncpg==0.30.0
+psycopg2-binary==2.9.10
 aiosqlite==0.21.0
 alembic==1.16.1
 websockets==15.0.1

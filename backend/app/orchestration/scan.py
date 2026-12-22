@@ -4,7 +4,9 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.agents.investigation import investigate
+from app.agents.investigation_agent import run_investigation, InvestigationInput
+from app.agents.detection_agent import run_detection, DetectionInput
+from app.agents.response_agent import run_response, ResponseInput
 from app.config import get_settings
 from app.db.models import Incident, ResponseAction, Scan, SecurityEvent, Server, ServerMetric
 from app.db.session import SessionLocal
@@ -113,6 +115,19 @@ async def run_scan(scan_id: str) -> None:
     ]
     threat_events = failures + sensitive
     threat_detected = bool(threat_events)
+    failure_count = len(failures)
+    sensitive_count = len(sensitive)
+    detection_factors = {
+        "velocity": min(100, failure_count * 10),
+        "authentication": 80 if failure_count else 0,
+        "privilege": 100 if sensitive_count else 0,
+        "baseline": 0,
+        "asset_criticality": 50,
+    }
+    detection_result = run_detection(DetectionInput(
+        factors=detection_factors,
+        evidence={"failureCount": failure_count, "sensitiveChangeCount": sensitive_count},
+    ))
 
     agents[0] = agent(
         "detection",
@@ -124,14 +139,16 @@ async def run_scan(scan_id: str) -> None:
             "eventCount": len(events),
             "metricCount": len(metrics),
             "threatDetected": threat_detected,
-            "failureCount": len(failures),
-            "sensitiveChangeCount": len(sensitive),
+            "failureCount": failure_count,
+            "sensitiveChangeCount": sensitive_count,
+            "riskScore": detection_result.risk_score,
+            "severity": detection_result.severity,
         },
     )
     agents[1] = agent(
         "investigation",
         "waiting",
-        current_step="Waiting for Ollama evidence analysis",
+        current_step="Waiting for Gemini evidence analysis",
     )
     await broadcast_scan(
         scan_id,
@@ -169,7 +186,7 @@ async def run_scan(scan_id: str) -> None:
         "investigation",
         "running",
         started_at=datetime.utcnow().isoformat() + "Z",
-        current_step=f"Sending bounded evidence to Ollama {settings.ollama_model}",
+        current_step=f"Sending bounded evidence to Gemini {settings.gemini_model}",
     )
     await broadcast_scan(scan_id, "running", agents)
     await update_scan_record(scan_id, "running", {"agents": agents})
@@ -208,13 +225,15 @@ async def run_scan(scan_id: str) -> None:
     }
 
     try:
-        report, model = await investigate(evidence)
+        investigation_output = await run_investigation(InvestigationInput(evidence_bundle=evidence))
+        report = investigation_output.report
+        model = investigation_output.model
         agents[1] = agent(
             "investigation",
             "completed",
             started_at=agents[1].get("started_at"),
             ended_at=datetime.utcnow().isoformat() + "Z",
-            current_step="Ollama investigation complete",
+            current_step="Gemini investigation complete",
             result=report,
         )
     except Exception as error:
@@ -254,6 +273,13 @@ async def run_scan(scan_id: str) -> None:
     recommendation = report.get("recommendation")
     server_ips = {server.ip} if server.ip else set()
     valid, policy_error = valid_block_target(source_ip or "", server_ips)
+    response_output = run_response(ResponseInput(
+        recommendation=recommendation or "none",
+        source_ip=source_ip,
+        server_ips=list(server_ips),
+        risk_score=detection_result.risk_score,
+        confidence=float(report.get("confidence") or 0),
+    ))
     if recommendation != "block_ip" or not source_ip or not valid:
         agents[2] = agent(
             "response",
@@ -265,6 +291,7 @@ async def run_scan(scan_id: str) -> None:
                 "recommendation": recommendation,
                 "targetIp": source_ip,
                 "policy": "none" if recommendation != "block_ip" else policy_error,
+                "utility": response_output.utility,
             },
         )
         agents[3] = agent("verification", "skipped")
@@ -307,6 +334,7 @@ async def run_scan(scan_id: str) -> None:
             "targetIp": source_ip,
             "durationSeconds": settings.block_duration_seconds,
             "policy": "permitted",
+            "utility": response_output.utility,
         },
         response_action_id=action.id,
     )

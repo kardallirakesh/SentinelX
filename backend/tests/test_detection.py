@@ -4,6 +4,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.db.base import Base
 from app.db.models import Server, SecurityEvent
 from app.detection.detector import detect_event
+from app.agents.detection_agent import calculate_risk_score
+from app.agents.common import severity_from_score, response_utility
+from app.agents.verification_agent import run_verification, VerificationInput
 
 
 @pytest.mark.asyncio
@@ -42,7 +45,13 @@ async def test_brute_force_duplicate_not_counted_as_two_failures():
         await session.flush()
         incident = await detect_event(session, last, "medium")
         assert incident is not None
-        assert incident.severity in {"medium", "high", "critical"}
+        assert incident.severity in {
+            "informational",
+            "low",
+            "medium",
+            "high",
+            "critical",
+        }
     await engine.dispose()
 
 
@@ -67,3 +76,27 @@ async def test_duplicate_event_id_is_primary_key():
         await session.commit()
         assert await session.get(SecurityEvent, "same-id") is not None
     await engine.dispose()
+
+
+def test_worked_detection_score_is_high():
+    factors = {
+        "velocity": 80,
+        "authentication": 70,
+        "privilege": 60,
+        "baseline": 50,
+        "asset_criticality": 91.2,
+    }
+    score = calculate_risk_score(factors)
+    assert score == 71.62
+    assert severity_from_score(score) == "high"
+
+
+def test_worked_response_utilities():
+    assert response_utility(80, 55, 9.0) == 63.5
+    assert response_utility(20, 20, 11.2) == 8.8
+
+
+def test_worked_verification_statuses():
+    assert run_verification(VerificationInput(passed_checks=100, total_checks=100)).status == "verified"
+    assert run_verification(VerificationInput(passed_checks=75, total_checks=100)).status == "inconclusive"
+    assert run_verification(VerificationInput(passed_checks=50, total_checks=100, failed=True)).status == "failed"

@@ -283,7 +283,7 @@ export function AgentsPage() {
   const aiProviderError: string =
     typeof aiTestQuery.data?.error === 'string'
       ? aiTestQuery.data.error
-      : 'Ollama could not answer.';
+      : 'Gemini could not answer.';
   const aiProviderModel: string =
     typeof aiTestQuery.data?.model === 'string'
       ? aiTestQuery.data.model
@@ -840,7 +840,7 @@ export function AgentsPage() {
             <p role="status" className="mt-3 text-sm text-[#FBBF24]">{scanNotice}</p>
           )}
           {aiTestQuery.isLoading && (
-            <p role="status" className="mt-3 text-xs text-[#8B98AD]">Testing Ollama provider…</p>
+            <p role="status" className="mt-3 text-xs text-[#8B98AD]">Testing Gemini provider…</p>
           )}
           {aiTestQuery.data?.available === false && (
             <p role="alert" className="mt-3 text-sm text-[#F43F5E]">
@@ -849,7 +849,7 @@ export function AgentsPage() {
           )}
           {Boolean(aiTestQuery.data?.result) && (
             <p role="status" className="mt-3 text-sm text-[#34D399]">
-              Ollama provider ready: {aiProviderModel}
+              Gemini provider ready: {aiProviderModel}
             </p>
           )}
         </section>

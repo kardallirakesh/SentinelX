@@ -32,36 +32,43 @@ async def health(db: AsyncSession = Depends(get_db)):
         "status": "ok" if database == "connected" else "degraded",
         "database": database,
         "ai": {
-            "provider": "ollama",
-            "configured": bool(settings.ollama_base_url),
-            "model": settings.ollama_model,
-            "baseUrl": settings.ollama_base_url,
-            "apiKeyConfigured": bool(settings.ollama_api_key),
+            "provider": "gemini",
+            "configured": bool(settings.gemini_api_key),
+            "model": settings.gemini_model,
+            "apiKeyConfigured": bool(settings.gemini_api_key),
         },
     }
 
 
 @router.post("/ai/test")
 async def ai_test():
-    from app.agents.investigation import call_ollama
     settings = get_settings()
-    prompt = (
-        "Return only valid JSON with keys summary and status. "
-        "Set summary to SentinelX Ollama test succeeded and status to ok."
-    )
     try:
-        report, model = await call_ollama(prompt)
+        if not settings.gemini_api_key:
+            raise RuntimeError("Gemini API key is not configured")
+        from google import genai
+        from app.agents.investigation import extract_json
+
+        client = genai.Client(api_key=settings.gemini_api_key)
+        response = client.models.generate_content(
+            model=settings.gemini_model,
+            contents=(
+                "Return only valid JSON with keys summary and status. "
+                "Set summary to SentinelX Gemini test succeeded and status to ok."
+            ),
+        )
+        report = extract_json(response.text)
         return {
             "configured": True,
-            "provider": "ollama",
-            "model": model,
+            "provider": "gemini",
+            "model": settings.gemini_model,
             "result": report,
         }
     except Exception as error:
         return {
-            "configured": bool(settings.ollama_api_key),
-            "provider": "ollama",
-            "model": settings.ollama_model,
+            "configured": bool(settings.gemini_api_key),
+            "provider": "gemini",
+            "model": settings.gemini_model,
             "available": False,
             "error": str(error),
         }

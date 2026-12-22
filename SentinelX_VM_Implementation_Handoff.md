@@ -1230,3 +1230,46 @@ Implemented the M4 **Response & Verification Centre** and shared project knowled
 - 1h scans the last sixty minutes.
 - It changes the backend scan window sent as `window_minutes`; it does not add fake progress or reduce server runtime.
 
+#### Four-Agent Backend Formula Modules (2026-12-22)
+
+**Files created or modified:**
+- `backend/app/agents/common.py` — shared clamping, weighted-risk, severity, response-utility and verification-score helpers.
+- `backend/app/agents/detection_agent.py` — Pydantic detection input/output and configurable weighted detection formula.
+- `backend/app/agents/investigation_agent.py` — Pydantic wrapper around the existing bounded Gemini/Groq/Ollama investigation service.
+- `backend/app/agents/response_agent.py` — Pydantic response utility and existing allowlist/protected-IP policy wrapper.
+- `backend/app/agents/verification_agent.py` — Pydantic verification result model and score/status calculation; no live state is fabricated.
+- `backend/app/config.py` — added detection weights, response thresholds and verification thresholds with deterministic defaults.
+- `backend/app/detection/detector.py` — now uses the shared detection formula and severity helper.
+- `backend/app/orchestration/scan.py` — uses the detection, investigation and response agent modules while preserving real telemetry boundaries.
+- `backend/app/orchestration/workflow.py` — uses the investigation agent module for Gemini/Groq/Ollama provider handling.
+- `backend/tests/test_detection.py` — added worked formula tests for detection, response utility and verification statuses.
+
+**Implemented behavior:**
+- Detection is a weighted 0–100 risk calculation with deterministic severity classification.
+- Investigation uses the existing provider configuration and returns bounded, schema-validated provider output.
+- Response utility is calculated in backend code; dispatch still requires existing target validation and explicit human approval.
+- Verification calculates status only from supplied check observations. No VM or UFW result is generated as a positive verification without a real report.
+
+**Demo-only boundary:** Formula worked examples are unit-test data only. They are not inserted into incidents, dashboards or verification records.
+
+**Checks:**
+- Backend focused pytest: `tests/test_detection.py tests/test_ollama.py` passed: **8 passed**.
+
+**Remaining integration gaps:**
+- Live Gemini/Groq credentials and provider availability require real configuration and network access.
+- The Ubuntu agent WebSocket, approved command executor and independent read-only UFW/nftables verifier remain outstanding.
+- Verification reports must come from the real Ubuntu agent; no live verification result is fabricated.
+
+**Gemini migration correction (2026-12-22):**
+- The hosted Ollama 402 failure was traced to unavailable/exhausted hosted credits and a live Ollama API key was removed from `backend/.env.example`.
+- Gemini is now the active provider in `backend/.env` and `/api/v1/ai/test`; `GEMINI_MODEL=gemini-2.5-flash` is the verified live test model.
+- Live provider test: `/api/v1/ai/test` returned `configured=true`, provider `gemini`, model `gemini-2.5-flash`, and a valid JSON success result.
+- Ollama remains in the backend only as an optional legacy/fallback implementation and must not be presented as the active provider.
+
+**Formula implementation status (2026-12-22):**
+- Added exact `percentage()` and `weighted_average()` helpers.
+- Detection module includes velocity, authentication ratio, robust z-score, behavioural scoring, criticality and configurable severity bands.
+- Investigation module includes evidence-quality feature calculation and 93.0 worked-example support.
+- Response module implements `block_ip`/`alert_only` utility equations and a second safety-gate helper.
+- Verification module implements C1-C4 pass/None checks, 100/75/Failed worked cases and the specified status names.
+

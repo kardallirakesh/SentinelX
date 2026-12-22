@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Incident, IncidentEvent, SecurityEvent, ServerMetric
+from app.agents.detection_agent import calculate_risk_score
+from app.agents.common import severity_from_score
 
 
 CRITICALITY_SCORE = {
@@ -103,16 +105,10 @@ async def _upsert_incident(
         )
     )
     incident = result.scalar_one_or_none()
-    risk = (
-        0.35 * factors["velocity"]
-        + 0.25 * factors["authentication"]
-        + 0.20 * factors["privilege"]
-        + 0.10 * factors["baseline"]
-        + 0.10 * factors["asset_criticality"]
-    )
+    risk = calculate_risk_score(factors)
     if rule == "ssh_success_after_failures":
         risk = max(risk, 60)
-    severity = "critical" if risk >= 80 else "high" if risk >= 60 else "medium" if risk >= 40 else "low" if risk >= 20 else "informational"
+    severity = severity_from_score(risk)
 
     if incident is None:
         incident = Incident(

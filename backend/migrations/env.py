@@ -10,7 +10,10 @@ if config.config_file_name:
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata
 database_url = get_settings().database_url
-config.set_main_option("sqlalchemy.url", database_url.replace("+asyncpg", ""))
+sync_database_url = database_url.replace("+asyncpg", "+psycopg2")
+if "?" not in sync_database_url:
+    sync_database_url += "?sslmode=require"
+config.set_main_option("sqlalchemy.url", sync_database_url)
 
 
 def run_migrations_offline() -> None:
