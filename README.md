@@ -10,3 +10,10 @@ printf '{}\n' > /tmp/sentinelx-docker-config/config.json
 
 
 FRONTEND_PORT=5174 DOCKER_CONFIG=/tmp/sentinelx-docker-config docker compose up --build -d 
+
+http://localhost:5174/dashboard
+
+
+cd ~/sentinelx-agent
+source .venv/bin/activate
+python -u agent.py 2>&1 | tee agent-debug.log

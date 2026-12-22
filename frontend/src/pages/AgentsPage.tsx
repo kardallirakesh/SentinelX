@@ -283,7 +283,7 @@ export function AgentsPage() {
   const aiProviderError: string =
     typeof aiTestQuery.data?.error === 'string'
       ? aiTestQuery.data.error
-      : 'Gemini could not answer.';
+      : 'Groq could not answer.';
   const aiProviderModel: string =
     typeof aiTestQuery.data?.model === 'string'
       ? aiTestQuery.data.model
@@ -355,6 +355,28 @@ export function AgentsPage() {
         setScanNotice(error instanceof Error ? error.message : 'The scan could not be refreshed.');
       });
   }, [socketStatus, scanId, accessToken]);
+
+  useEffect(() => {
+    if (!scanRunning || !scanId) return;
+
+    const refresh = () => {
+      void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanId)}`, accessToken)
+        .then((savedScan) => {
+          setScanProgress(savedScan);
+          setScanRunning(savedScan.status === 'running');
+          setScanEnded(savedScan.status !== 'running');
+          if (savedScan.status !== 'running') {
+            window.localStorage.removeItem('sentinelx:active-scan-id');
+          }
+        })
+        .catch((error) => {
+          if (error instanceof ApiUnavailableError) setScanNotice('Scan service not available');
+        });
+    };
+
+    const timer = window.setInterval(refresh, 1500);
+    return () => window.clearInterval(timer);
+  }, [scanRunning, scanId, accessToken]);
 
   const applySocketUpdate = (value: unknown) => {
     const payload = payloadRecord(value);
@@ -653,6 +675,24 @@ export function AgentsPage() {
     } catch (error) {
       setScanRunning(false);
       if (error instanceof ApiHttpError && error.status === 409) {
+        try {
+          const savedScan = await apiRequest<ScanProgress>(
+            `/scans/${encodeURIComponent(scanId)}`,
+            accessToken,
+          );
+          setScanProgress(savedScan);
+          setScanRunning(savedScan.status === 'running');
+          setScanEnded(savedScan.status !== 'running');
+          if (savedScan.status !== 'running') {
+            setScanNotice(`Scan ended with status: ${savedScan.status}.`);
+            window.localStorage.removeItem('sentinelx:active-scan-id');
+            return;
+          }
+        } catch {
+          // The scan is already no longer running, so continue with the normal 409 notice.
+        }
+      }
+      if (error instanceof ApiHttpError && error.status === 409) {
         setScanNotice('The server is offline or already being scanned.');
       } else if (error instanceof ApiHttpError && error.status === 404) {
         setScanNotice('Scan service not available');
@@ -840,7 +880,7 @@ export function AgentsPage() {
             <p role="status" className="mt-3 text-sm text-[#FBB064]">{scanNotice}</p>
           )}
           {aiTestQuery.isLoading && (
-            <p role="status" className="mt-3 text-xs text-[#8E8E9E]">Testing Gemini provider…</p>
+            <p role="status" className="mt-3 text-xs text-[#8E8E9E]">Testing Groq provider…</p>
           )}
           {aiTestQuery.data?.available === false && (
             <p role="alert" className="mt-3 text-sm text-[#F44E5E]">
@@ -849,7 +889,7 @@ export function AgentsPage() {
           )}
           {Boolean(aiTestQuery.data?.result) && (
             <p role="status" className="mt-3 text-sm text-[#4ADE80]">
-              Gemini provider ready: {aiProviderModel}
+              Groq provider ready: {aiProviderModel}
             </p>
           )}
         </section>
