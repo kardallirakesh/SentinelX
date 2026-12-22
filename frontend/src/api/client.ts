@@ -1,11 +1,18 @@
+const browserOrigin = typeof window !== 'undefined'
+  ? window.location.origin.replace(/\/$/, '')
+  : '';
+const browserWebSocketOrigin = typeof window !== 'undefined'
+  ? `${window.location.protocol === 'https:' ? 'wss:' : 'ws:'}//${window.location.host}`
+  : '';
+
 export const API_URL = (
   (import.meta.env.VITE_API_URL as string | undefined)?.trim() ||
-  'http://192.168.118.1:8000'
-).replace(/\/$/, '');
+  browserOrigin
+);
 export const API_BASE_URL = API_URL;
 export const WS_URL =
   (import.meta.env.VITE_WS_URL as string | undefined)?.trim() ||
-  'ws://192.168.118.1:8000/ws/dashboard';
+  (browserWebSocketOrigin ? `${browserWebSocketOrigin}/ws/dashboard` : '');
 export const DASHBOARD_WS_URL = WS_URL;
 
 export class ApiUnavailableError extends Error {

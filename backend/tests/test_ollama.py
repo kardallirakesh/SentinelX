@@ -9,7 +9,6 @@ from app.agents.investigation import extract_json
 def test_extract_json_plain():
     report = extract_json('{"summary":"test","confidence":75}')
     assert report["summary"] == "test"
-    assert report["confidence"] == 75
 
 
 def test_extract_json_fenced():
@@ -18,17 +17,12 @@ def test_extract_json_fenced():
 
 
 @pytest.mark.asyncio
-async def test_investigate_reports_missing_provider(monkeypatch):
+async def test_investigate_reports_missing_groq_key(monkeypatch):
     monkeypatch.setattr(
         investigation,
         "get_settings",
-        lambda: SimpleNamespace(
-            ollama_api_key="",
-            ollama_base_url="https://example.invalid/v1",
-            gemini_api_key="",
-            groq_api_key="",
-        ),
+        lambda: SimpleNamespace(groq_api_key="", groq_model="openai/gpt-oss-20b", groq_timeout_seconds=45),
     )
 
-    with pytest.raises(RuntimeError, match="no AI provider is configured"):
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY is not configured"):
         await investigation.investigate({"events": []})

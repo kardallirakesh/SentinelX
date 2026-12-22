@@ -32,25 +32,25 @@ const AGENT_META: Record<ScanAgentName, {
   detection: {
     name: 'Detection Agent',
     role: 'The Lookout',
-    color: '#22D3EE',
+    color: '#C4B5FD',
     description: "Checks the selected server's logs, processes, metrics and audit events.",
   },
   investigation: {
     name: 'Investigation Agent',
     role: 'The Detective',
-    color: '#A78BFA',
+    color: '#2DD4BF',
     description: 'Summarizes evidence and reports severity and confidence.',
   },
   response: {
     name: 'Response Agent',
     role: 'The Bouncer',
-    color: '#FB923C',
+    color: '#FBB064',
     description: 'Proposes an allowlisted defensive action.',
   },
   verification: {
     name: 'Verification Agent',
     role: 'The Proof Checker',
-    color: '#34D399',
+    color: '#F44E5E',
     description: 'Compares the expected state with observed firewall state.',
   },
 };
@@ -124,12 +124,12 @@ function ScanAgentCard({
 
   return (
     <section
-      className={`relative min-w-0 overflow-hidden rounded-[8px] border bg-[#0D1424] transition-[border-color,box-shadow] ${
+      className={`relative min-w-0 overflow-hidden rounded-[12px] border bg-[#121218] transition-[border-color,box-shadow] ${
         isRunning ? 'scan-agent-running' : ''
       }`}
       style={{
-        borderColor: isRunning ? meta.color : '#1F2B45',
-        boxShadow: isRunning ? `0 0 18px ${meta.color}33` : undefined,
+        borderColor: isRunning ? meta.color : '#22222E',
+        boxShadow: isRunning ? `0 0 22px ${meta.color}28` : undefined,
       }}
     >
       {isRunning && (
@@ -145,20 +145,20 @@ function ScanAgentCard({
         <div className="flex items-start justify-between gap-2">
           <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
           {isCompleted ? (
-            <CheckCircle2 className="h-4 w-4 text-[#34D399]" aria-label="Completed" />
+            <CheckCircle2 className="h-4 w-4 text-[#4ADE80]" aria-label="Completed" />
           ) : agent.state === 'failed' ? (
-            <XCircle className="h-4 w-4 text-[#F43F5E]" aria-label="Failed" />
+            <XCircle className="h-4 w-4 text-[#F44E5E]" aria-label="Failed" />
           ) : expanded ? (
-            <ChevronDown className="h-4 w-4 text-[#8B98AD]" />
+            <ChevronDown className="h-4 w-4 text-[#8E8E9E]" />
           ) : (
-            <ChevronRight className="h-4 w-4 text-[#8B98AD]" />
+            <ChevronRight className="h-4 w-4 text-[#8E8E9E]" />
           )}
         </div>
-        <h3 className="mt-3 font-semibold">{meta.name}</h3>
-        <p className="mt-0.5 text-xs" style={{ color: meta.color }}>{meta.role}</p>
-        <p className="mt-3 min-h-10 text-xs text-[#8B98AD]">{meta.description}</p>
-        <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#1F2B45] pt-3">
-          <span className="text-xs text-[#8B98AD]">{statusLabel}</span>
+        <h3 className="mt-3 text-[15px] font-medium text-white">{meta.name}</h3>
+        <p className="mt-0.5 text-xs font-medium" style={{ color: meta.color }}>{meta.role}</p>
+        <p className="mt-3 min-h-10 text-xs text-[#8E8E9E]">{meta.description}</p>
+        <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#1F1F2B] pt-3">
+          <span className="text-xs text-[#8E8E9E]">{statusLabel}</span>
           {isRunning && (
             <span className="font-mono text-xs" style={{ color: meta.color }}>
               {elapsedLabel(agent.startedAtUtc)}
@@ -166,21 +166,21 @@ function ScanAgentCard({
           )}
         </div>
         {isRunning && agent.currentStep && (
-          <p className="mt-2 truncate font-mono text-[11px] text-[#8B98AD]">{agent.currentStep}</p>
+          <p className="mt-2 truncate font-mono text-[11px] text-[#8E8E9E]">{agent.currentStep}</p>
         )}
         {isCompleted && resultText && (
-          <p className="mt-2 line-clamp-2 text-xs text-[#E6EDF7]">{resultText}</p>
+          <p className="mt-2 line-clamp-2 text-xs text-[#F4F4F6]">{resultText}</p>
         )}
         {agent.state === 'skipped' && (
-          <p className="mt-2 text-xs text-[#8B98AD]">Skipped</p>
+          <p className="mt-2 text-xs text-[#8E8E9E]">Skipped</p>
         )}
       </button>
 
       {agent.name === 'response' && agent.state === 'needs_approval' && responseAction && (
-        <div className="border-t border-[#1F2B45] p-4">
+        <div className="border-t border-[#1F1F2B] p-4">
           <dl className="space-y-2 text-xs">
-            <div><dt className="text-[#8B98AD]">Target IP</dt><dd className="mt-0.5 font-mono">{responseAction.sourceIp}</dd></div>
-            <div><dt className="text-[#8B98AD]">Proposed action</dt><dd className="mt-0.5">{responseAction.proposedRule}</dd></div>
+            <div><dt className="text-[#8E8E9E]">Target IP</dt><dd className="mt-0.5 font-mono text-white">{responseAction.sourceIp}</dd></div>
+            <div><dt className="text-[#8E8E9E]">Proposed action</dt><dd className="mt-0.5 text-[#E4E4EC]">{responseAction.proposedRule}</dd></div>
           </dl>
           <div className="mt-3 flex gap-2">
             <Button variant="approve" onClick={() => onApprove(responseAction)}>Approve</Button>
@@ -190,13 +190,13 @@ function ScanAgentCard({
       )}
 
       {expanded && canExpand && (
-        <div className="border-t border-[#1F2B45] p-4">
+        <div className="border-t border-[#1F1F2B] p-4">
           {agent.error ? (
-            <p className="text-sm text-[#F43F5E]">{agent.error}</p>
+            <p className="text-sm text-[#F44E5E]">{agent.error}</p>
           ) : agent.result == null ? (
-            <p className="text-sm text-[#8B98AD]">No result details reported.</p>
+            <p className="text-sm text-[#8E8E9E]">No result details reported.</p>
           ) : (
-            <pre className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs text-[#8B98AD]">
+            <pre className="netops-scrollbar max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs text-[#9E9EAE]">
               {resultText}
             </pre>
           )}
@@ -204,14 +204,14 @@ function ScanAgentCard({
       )}
 
       {agent.name === 'verification' && (agent.state === 'completed' || agent.state === 'failed') && (
-        <div className="border-t border-[#1F2B45] px-4 py-3 text-xs">
-          <span className="text-[#8B98AD]">Verification: </span>
+        <div className="border-t border-[#1F1F2B] px-4 py-3 text-xs">
+          <span className="text-[#8E8E9E]">Verification: </span>
           <span className={
             verificationLabel === 'Verified'
-              ? 'text-[#34D399]'
+              ? 'text-[#4ADE80]'
               : verificationLabel === 'Failed'
-                ? 'text-[#F43F5E]'
-                : 'text-[#FBBF24]'
+                ? 'text-[#F44E5E]'
+                : 'text-[#FBB064]'
           }>
             {verificationLabel}
           </span>
@@ -733,37 +733,37 @@ export function AgentsPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div><h1 className="text-xl font-semibold">Multi-Agent Command Centre</h1><p className="text-sm text-[#8B98AD]">Recorded and live agent workflow</p></div>
-        <div className="flex rounded-[6px] border border-[#1F2B45] p-1">
-          <button type="button" onClick={() => setHistory(false)} className={`rounded-[4px] px-3 py-1 text-sm ${!history ? 'bg-[#141D31] text-[#E6EDF7]' : 'text-[#8B98AD]'}`}>Live</button>
-          <button type="button" onClick={() => setHistory(true)} className={`rounded-[4px] px-3 py-1 text-sm ${history ? 'bg-[#141D31] text-[#E6EDF7]' : 'text-[#8B98AD]'}`}>History</button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-[12.5px] text-[#8E8E9E]">Recorded and live multi-agent security workflow</p>
+        <div className="flex rounded-[8px] border border-[#242432] bg-[#121218] p-1">
+          <button type="button" onClick={() => setHistory(false)} className={`rounded-[6px] px-3.5 py-1 text-[12.5px] font-medium ${!history ? 'bg-[#CBC0FF] text-[#111018]' : 'text-[#8E8E9E] hover:text-white'}`}>Live</button>
+          <button type="button" onClick={() => setHistory(true)} className={`rounded-[6px] px-3.5 py-1 text-[12.5px] font-medium ${history ? 'bg-[#CBC0FF] text-[#111018]' : 'text-[#8E8E9E] hover:text-white'}`}>History</button>
         </div>
       </div>
 
-      {notice && <div role="status" className="rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 py-2 text-sm text-[#8B98AD]">{notice}</div>}
+      {notice && <div role="status" className="rounded-[10px] border border-[#2A2A3A] bg-[#16161F] px-4 py-2.5 text-[12.5px] text-[#C4B5FD]">{notice}</div>}
 
       {!history && (
-        <section className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424] p-4">
+        <section className="rounded-[12px] border border-[#22222E] bg-[#121218] p-5">
           <div className="grid gap-3 lg:grid-cols-[minmax(180px,1fr)_minmax(260px,1.4fr)_150px_auto_auto] lg:items-end">
-            <label className="text-xs text-[#8B98AD]">
+            <label className="text-[11.5px] text-[#8E8E9E]">
               Operating System
               <select
                 value={osChoice}
                 onChange={(event) => setOsChoice(event.target.value)}
-                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+                className="netops-input mt-1.5 h-10 w-full rounded-[8px] px-3 text-[13px]"
               >
                 <option value="All">All</option>
                 {osNames.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
             </label>
 
-            <label className="text-xs text-[#8B98AD]">
+            <label className="text-[11.5px] text-[#8E8E9E]">
               Server
               <select
                 value={selectedServerId}
                 onChange={(event) => setSelectedServerId(event.target.value)}
-                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+                className="netops-input mt-1.5 h-10 w-full rounded-[8px] px-3 text-[13px]"
               >
                 <option value="">Select a server</option>
                 {filteredServers.map((server) => (
@@ -774,12 +774,12 @@ export function AgentsPage() {
               </select>
             </label>
 
-            <label className="text-xs text-[#8B98AD]">
+            <label className="text-[11.5px] text-[#8E8E9E]">
               Time Window
               <select
                 value={windowMinutes}
                 onChange={(event) => setWindowMinutes(Number(event.target.value) as 5 | 15 | 60)}
-                className="mt-1 h-10 w-full rounded-[6px] border border-[#1F2B45] bg-[#141D31] px-3 text-sm text-[#E6EDF7]"
+                className="netops-input mt-1.5 h-10 w-full rounded-[8px] px-3 text-[13px]"
               >
                 <option value={5}>5m</option>
                 <option value={15}>15m</option>
@@ -812,18 +812,18 @@ export function AgentsPage() {
           </div>
 
           {selectedServer && (
-            <div className="mt-3 flex items-center gap-2 text-xs text-[#8B98AD]">
+            <div className="mt-3 flex items-center gap-2 text-xs text-[#8E8E9E]">
               <span
                 className={`h-2 w-2 rounded-full ${
                   selectedServer.status === 'online'
-                    ? 'bg-[#34D399]'
+                    ? 'bg-[#4ADE80]'
                     : selectedServer.status === 'stale'
-                      ? 'bg-[#FBBF24]'
-                      : 'bg-[#8B98AD]'
+                      ? 'bg-[#FBB064]'
+                      : 'bg-[#7A7A8C]'
                 }`}
               />
               <span className="capitalize">{selectedServer.status}</span>
-              <span className="font-mono">{selectedServer.hostname}</span>
+              <span className="font-mono text-[#E4E4EC]">{selectedServer.hostname}</span>
               {selectedServer.ipAddresses.length > 0 && (
                 <span className="font-mono">{selectedServer.ipAddresses.join(', ')}</span>
               )}
@@ -831,24 +831,24 @@ export function AgentsPage() {
           )}
 
           {selectedServer && selectedServer.status !== 'online' && (
-            <p role="status" className="mt-3 text-sm text-[#FBBF24]">
+            <p role="status" className="mt-3 text-sm text-[#FBB064]">
               Start Scan is unavailable until the SentinelX agent on this server sends a recent heartbeat.
             </p>
           )}
 
           {scanNotice && (
-            <p role="status" className="mt-3 text-sm text-[#FBBF24]">{scanNotice}</p>
+            <p role="status" className="mt-3 text-sm text-[#FBB064]">{scanNotice}</p>
           )}
           {aiTestQuery.isLoading && (
-            <p role="status" className="mt-3 text-xs text-[#8B98AD]">Testing Gemini provider…</p>
+            <p role="status" className="mt-3 text-xs text-[#8E8E9E]">Testing Gemini provider…</p>
           )}
           {aiTestQuery.data?.available === false && (
-            <p role="alert" className="mt-3 text-sm text-[#F43F5E]">
+            <p role="alert" className="mt-3 text-sm text-[#F44E5E]">
               Investigation Agent unavailable: {aiProviderError}
             </p>
           )}
           {Boolean(aiTestQuery.data?.result) && (
-            <p role="status" className="mt-3 text-sm text-[#34D399]">
+            <p role="status" className="mt-3 text-sm text-[#4ADE80]">
               Gemini provider ready: {aiProviderModel}
             </p>
           )}
@@ -858,7 +858,7 @@ export function AgentsPage() {
       {!history && (
         <>
           {scanProgress?.noThreatDetected && (
-            <div className="rounded-[8px] border border-[#34D399] bg-[#34D39912] px-4 py-3 text-sm text-[#34D399]" role="status">
+            <div className="rounded-[12px] border border-[#1E4731] bg-[#13291E] px-4 py-3 text-sm text-[#4ADE80]" role="status">
               No threats detected
             </div>
           )}
@@ -887,7 +887,7 @@ export function AgentsPage() {
                     />
                     {index < SCAN_AGENT_ORDER.length - 1 && (
                       <ChevronRight
-                        className="absolute -right-5 top-1/2 hidden -translate-y-1/2 text-[#1F2B45] xl:block"
+                        className="absolute -right-5 top-1/2 hidden -translate-y-1/2 text-[#323244] xl:block"
                         aria-hidden="true"
                       />
                     )}
@@ -902,39 +902,39 @@ export function AgentsPage() {
       {history ? (
         <Panel title="Response action history">
           {actions.length ? (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-[#1F2B45] text-xs text-[#8B98AD]"><tr><th className="py-3">Action</th><th>Target</th><th>Approval</th><th>Execution</th><th>Verification</th></tr></thead>
-                <tbody>{actions.map((action) => <tr key={action.id} className="border-b border-[#1F2B45]/60"><td className="py-3 font-mono text-xs">{action.id}</td><td>{action.sourceIp}</td><td>{action.approvalStatus}</td><td>{action.executionStatus}</td><td>{action.verificationStatus}</td></tr>)}</tbody>
+            <div className="netops-scrollbar overflow-x-auto">
+              <table className="w-full text-left text-[12.5px]">
+                <thead className="border-b border-[#22222E] text-[11px] uppercase tracking-[0.04em] text-[#7E7E90]"><tr><th className="py-3 font-medium">Action</th><th className="font-medium">Target</th><th className="font-medium">Approval</th><th className="font-medium">Execution</th><th className="font-medium">Verification</th></tr></thead>
+                <tbody className="text-[#D8D8E4]">{actions.map((action) => <tr key={action.id} className="border-b border-[#1D1D28] hover:bg-[#171721]"><td className="py-3 font-mono text-xs text-[#C4B5FD]">{action.id}</td><td className="font-mono">{action.sourceIp}</td><td>{action.approvalStatus}</td><td>{action.executionStatus}</td><td>{action.verificationStatus}</td></tr>)}</tbody>
               </table>
             </div>
           ) : <EmptyState title="No action history" detail="The backend has not reported past response actions." />}
         </Panel>
       ) : (
-        <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
+        <div className="grid gap-4 lg:grid-cols-[290px_1fr]">
           <aside className="space-y-2">
             <Panel title="Incident queue">
               {incidentsQuery.isLoading ? <EmptyState title="Loading incidents" detail="Waiting for the backend." /> :
                 incidents.length ? incidents.map((incident) => (
-                  <button key={incident.id} type="button" onClick={() => setSelectedIncident(incident.id)} className={`mb-2 w-full rounded-[6px] border p-3 text-left ${selectedIncident === incident.id ? 'border-[#22D3EE] bg-[#22D3EE0D]' : 'border-[#1F2B45] bg-[#141D31]'}`}>
-                    <div className="flex items-center justify-between gap-2"><SeverityBadge severity={incident.severity} /><span className="font-mono text-xs">{incident.riskScore}</span></div>
-                    <p className="mt-2 font-medium">{incident.title}</p>
-                    <p className="mt-1 text-xs text-[#8B98AD]">{incident.serverHostname ?? incident.serverId} · {incident.sourceIp ?? 'Source unavailable'}</p>
-                    <p className="mt-1 text-xs text-[#8B98AD]">{incident.status} · {incident.detectedAtUtc}</p>
+                  <button key={incident.id} type="button" onClick={() => setSelectedIncident(incident.id)} className={`mb-2 w-full rounded-[10px] border p-3 text-left transition-colors ${selectedIncident === incident.id ? 'border-[#C4B5FD]/60 bg-[#C4B5FD]/10' : 'border-[#22222E] bg-[#16161F] hover:border-[#323244]'}`}>
+                    <div className="flex items-center justify-between gap-2"><SeverityBadge severity={incident.severity} /><span className="font-mono text-xs text-[#D8D8E4]">{incident.riskScore}</span></div>
+                    <p className="mt-2 font-medium text-white">{incident.title}</p>
+                    <p className="mt-1 text-xs text-[#8E8E9E]">{incident.serverHostname ?? incident.serverId} · {incident.sourceIp ?? 'Source unavailable'}</p>
+                    <p className="mt-1 text-xs text-[#7A7A8C]">{incident.status} · {incident.detectedAtUtc}</p>
                   </button>
                 )) : <EmptyState title="No incidents" detail="No incident queue data is available." />}
             </Panel>
           </aside>
 
           <section className="min-w-0 space-y-4">
-            {activeIncident && <div className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424] p-4"><h2 className="font-semibold">{activeIncident.title}</h2><p className="mt-1 text-sm text-[#8B98AD]">{activeIncident.ruleName ?? 'Detection rule not reported'}</p></div>}
+            {activeIncident && <div className="rounded-[12px] border border-[#22222E] bg-[#121218] p-4"><h2 className="font-medium text-white">{activeIncident.title}</h2><p className="mt-1 text-sm text-[#8E8E9E]">{activeIncident.ruleName ?? 'Detection rule not reported'}</p></div>}
             <Panel title="Run pipeline">
               {pipeline.length ? (
                 <div className="flex flex-wrap items-center gap-2">
                   {pipeline.map((stage, index) => (
                     <div key={stage.name} className="flex items-center gap-2">
-                      {index > 0 && <span className="h-px w-5 bg-[#1F2B45]" />}
-                      <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-1 text-xs ${stage.status === 'completed' ? 'border-[#34D399] text-[#34D399]' : stage.status === 'running' ? 'border-[#22D3EE] text-[#22D3EE]' : 'border-[#1F2B45] text-[#8B98AD]'}`}>
+                      {index > 0 && <span className="h-px w-5 bg-[#2A2A38]" />}
+                      <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${stage.status === 'completed' ? 'border-[#1E4731] bg-[#13291E] text-[#4ADE80]' : stage.status === 'running' ? 'border-[#C4B5FD]/50 bg-[#C4B5FD]/10 text-[#C4B5FD]' : 'border-[#262634] bg-[#16161F] text-[#8E8E9E]'}`}>
                         {stage.status === 'completed' ? <CheckCircle2 className="h-3 w-3" /> : stage.status === 'failed' ? <XCircle className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
                         {stage.name.replace('_', ' ')}
                       </span>
@@ -947,17 +947,17 @@ export function AgentsPage() {
             {run ? (
               <div className="space-y-3">
                 {([
-                  { name: 'Detection', role: 'The Lookout', color: '#22D3EE', output: run.detection },
-                  { name: 'Investigation', role: 'The Detective', color: '#A78BFA', output: run.investigation },
-                  { name: 'Response', role: 'The Bouncer', color: '#FB923C', output: run.response },
-                  { name: 'Verification', role: 'The Proof Checker', color: '#34D399', output: run.verification },
+                  { name: 'Detection', role: 'The Lookout', color: '#C4B5FD', output: run.detection },
+                  { name: 'Investigation', role: 'The Detective', color: '#2DD4BF', output: run.investigation },
+                  { name: 'Response', role: 'The Bouncer', color: '#FBB064', output: run.response },
+                  { name: 'Verification', role: 'The Proof Checker', color: '#F44E5E', output: run.verification },
                 ] as const).map(({ name, role, color, output }) => (
-                  <section key={name} className="rounded-[8px] border border-[#1F2B45] bg-[#0D1424]">
-                    <button type="button" onClick={() => setExpanded((value) => !value)} className="flex w-full items-center justify-between px-4 py-3 text-left">
-                      <div className="flex items-center gap-3"><span className="h-2.5 w-2.5 rounded-full" style={{ background: String(color) }} /><div><p className="font-semibold">{name}</p><p className="text-xs text-[#8B98AD]">{role}</p></div></div>
-                      {expanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  <section key={name} className="rounded-[12px] border border-[#22222E] bg-[#121218]">
+                    <button type="button" onClick={() => setExpanded((value) => !value)} className="flex w-full items-center justify-between px-4 py-3.5 text-left">
+                      <div className="flex items-center gap-3"><span className="h-2.5 w-2.5 rounded-full" style={{ background: String(color) }} /><div><p className="font-medium text-white">{name}</p><p className="text-xs text-[#8E8E9E]">{role}</p></div></div>
+                      {expanded ? <ChevronDown className="h-4 w-4 text-[#8E8E9E]" /> : <ChevronRight className="h-4 w-4 text-[#8E8E9E]" />}
                     </button>
-                    {expanded && <div className="border-t border-[#1F2B45] p-4 text-sm text-[#8B98AD]">{output == null ? 'Not reported by the backend.' : <pre className="whitespace-pre-wrap font-mono">{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre>}</div>}
+                    {expanded && <div className="border-t border-[#1F1F2B] p-4 text-sm text-[#9E9EAE]">{output == null ? 'Not reported by the backend.' : <pre className="netops-scrollbar overflow-auto whitespace-pre-wrap font-mono text-xs">{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre>}</div>}
                   </section>
                 ))}
               </div>
@@ -968,13 +968,13 @@ export function AgentsPage() {
             {actions.map((action) => (
               <Panel key={action.id} title="Pending response action">
                 <div className="grid gap-3 text-sm sm:grid-cols-2">
-                  <div><span className="text-[#8B98AD]">Target IP</span><p className="font-mono">{action.sourceIp}</p></div>
-                  <div><span className="text-[#8B98AD]">Port</span><p className="font-mono">{action.port ?? 'Not reported'}</p></div>
-                  <div><span className="text-[#8B98AD]">Duration</span><p>{action.durationSeconds} seconds</p></div>
-                  <div><span className="text-[#8B98AD]">Proposed rule</span><p className="font-mono">{action.proposedRule}</p></div>
-                  <div><span className="text-[#8B98AD]">Approval</span><p>{action.approvalStatus}</p></div>
-                  <div><span className="text-[#8B98AD]">Execution</span><p>{action.executionStatus}</p></div>
-                  <div><span className="text-[#8B98AD]">Verification</span><p>{action.verificationStatus}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Target IP</span><p className="font-mono text-white">{action.sourceIp}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Port</span><p className="font-mono text-white">{action.port ?? 'Not reported'}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Duration</span><p className="text-[#E4E4EC]">{action.durationSeconds} seconds</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Proposed rule</span><p className="font-mono text-[#C4B5FD]">{action.proposedRule}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Approval</span><p className="text-[#E4E4EC]">{action.approvalStatus}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Execution</span><p className="text-[#E4E4EC]">{action.executionStatus}</p></div>
+                  <div><span className="text-xs text-[#7E7E90]">Verification</span><p className="text-[#E4E4EC]">{action.verificationStatus}</p></div>
                 </div>
                 {action.approvalStatus === 'pending' && (
                   <div className="mt-4 flex gap-2">
@@ -989,11 +989,11 @@ export function AgentsPage() {
       )}
 
       {confirmAction && (
-        <div role="dialog" aria-modal="true" aria-label="Response action confirmation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-lg rounded-[8px] border border-[#1F2B45] bg-[#141D31] p-5">
-            <h2 className="text-lg font-semibold">Confirm response action</h2>
-            <dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><dt className="text-[#8B98AD]">Server</dt><dd>{confirmAction.serverHostname ?? confirmAction.serverId}</dd><dt className="text-[#8B98AD]">IP</dt><dd className="font-mono">{confirmAction.sourceIp}</dd><dt className="text-[#8B98AD]">Port</dt><dd>{confirmAction.port ?? 'Not reported'}</dd><dt className="text-[#8B98AD]">Duration</dt><dd>{confirmAction.durationSeconds} seconds</dd></dl>
-            <label className="mt-4 block text-sm text-[#8B98AD]">Rejection reason (required to reject)<textarea value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} className="mt-1 h-20 w-full rounded-[6px] border border-[#1F2B45] bg-[#0D1424] p-3 text-[#E6EDF7]" /></label>
+        <div role="dialog" aria-modal="true" aria-label="Response action confirmation" className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-lg rounded-[12px] border border-[#2A2A3A] bg-[#121218] p-5 shadow-2xl">
+            <h2 className="text-[16px] font-semibold text-white">Confirm response action</h2>
+            <dl className="mt-4 grid grid-cols-2 gap-3 text-sm"><dt className="text-[#8E8E9E]">Server</dt><dd className="text-white">{confirmAction.serverHostname ?? confirmAction.serverId}</dd><dt className="text-[#8E8E9E]">IP</dt><dd className="font-mono text-white">{confirmAction.sourceIp}</dd><dt className="text-[#8E8E9E]">Port</dt><dd className="text-white">{confirmAction.port ?? 'Not reported'}</dd><dt className="text-[#8E8E9E]">Duration</dt><dd className="text-white">{confirmAction.durationSeconds} seconds</dd></dl>
+            <label className="mt-4 block text-[12.5px] text-[#9E9EAE]">Rejection reason (required to reject)<textarea value={rejectReason} onChange={(event) => setRejectReason(event.target.value)} className="netops-input mt-1.5 h-20 w-full rounded-[8px] p-3 text-sm" /></label>
             <div className="mt-5 flex justify-end gap-2">
               <Button variant="ghost" onClick={() => { setConfirmAction(null); setRejectReason(''); }}>Cancel</Button>
               <Button variant="approve" loading={submitting} onClick={() => void submitAction('approve')}>Confirm Approval</Button>

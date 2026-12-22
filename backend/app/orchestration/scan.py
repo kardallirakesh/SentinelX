@@ -148,7 +148,7 @@ async def run_scan(scan_id: str) -> None:
     agents[1] = agent(
         "investigation",
         "waiting",
-        current_step="Waiting for Gemini evidence analysis",
+        current_step="Waiting for Groq evidence analysis",
     )
     await broadcast_scan(
         scan_id,
@@ -186,7 +186,7 @@ async def run_scan(scan_id: str) -> None:
         "investigation",
         "running",
         started_at=datetime.utcnow().isoformat() + "Z",
-        current_step=f"Sending bounded evidence to Gemini {settings.gemini_model}",
+        current_step=f"Sending bounded evidence to Groq {settings.groq_model}",
     )
     await broadcast_scan(scan_id, "running", agents)
     await update_scan_record(scan_id, "running", {"agents": agents})
@@ -233,7 +233,7 @@ async def run_scan(scan_id: str) -> None:
             "completed",
             started_at=agents[1].get("started_at"),
             ended_at=datetime.utcnow().isoformat() + "Z",
-            current_step="Gemini investigation complete",
+            current_step="Groq investigation complete",
             result=report,
         )
     except Exception as error:

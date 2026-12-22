@@ -42,8 +42,12 @@ class ConnectionHub:
         websocket = self.agents.get(agent_id)
         if websocket is None:
             return False
-        await websocket.send_json(message)
-        return True
+        try:
+            await websocket.send_json(message)
+            return True
+        except Exception:
+            self.disconnect_agent(agent_id, websocket)
+            return False
 
 
 dashboard_hub = ConnectionHub()

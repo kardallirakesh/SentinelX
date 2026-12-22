@@ -6,13 +6,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite+aiosqlite:///./sentinelx.db"
-    gemini_api_key: str = ""
-    gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
-    groq_model: str = "llama-3.3-70b-versatile"
-    ollama_api_key: str = ""
-    ollama_base_url: str = ""
-    ollama_model: str = "deepseek-v4.1-flash"
+    groq_model: str = "openai/gpt-oss-20b"
+    groq_timeout_seconds: float = 45.0
     allowed_origins: str = "http://127.0.0.1:5173,http://localhost:5173,http://192.168.118.1:5173"
     protected_ips: str = "192.168.118.1,192.168.118.130"
     block_duration_seconds: int = 600
@@ -44,6 +40,7 @@ class Settings(BaseSettings):
     verification_inconclusive_threshold: float = 75.0
     host: str = "127.0.0.1"
     port: int = 8000
+    agent_backend_url: str = "ws://127.0.0.1:8000/ws/agent"
 
     def resolved_database_url(self) -> str:
         url = self.database_url.strip()

@@ -24,10 +24,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean
   render() {
     if (this.state.failed) {
       return (
-        <main className="flex min-h-screen items-center justify-center bg-[#070B14] p-6 text-[#E6EDF7]">
-          <section className="max-w-md rounded-[8px] border border-[#F43F5E] bg-[#0D1424] p-5">
+        <main className="flex min-h-screen items-center justify-center bg-[#0B0B0F] p-6 text-[#F4F4F6]">
+          <section className="max-w-md rounded-[12px] border border-[#F44E5E]/50 bg-[#121218] p-5">
             <h1 className="font-semibold">SentinelX is unavailable</h1>
-            <p className="mt-2 text-sm text-[#8B98AD]">An unexpected UI error occurred. Reload the application to retry.</p>
+            <p className="mt-2 text-sm text-[#8E8E9E]">An unexpected UI error occurred. Reload the application to retry.</p>
           </section>
         </main>
       );

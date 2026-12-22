@@ -32,10 +32,10 @@ async def health(db: AsyncSession = Depends(get_db)):
         "status": "ok" if database == "connected" else "degraded",
         "database": database,
         "ai": {
-            "provider": "gemini",
-            "configured": bool(settings.gemini_api_key),
-            "model": settings.gemini_model,
-            "apiKeyConfigured": bool(settings.gemini_api_key),
+            "provider": "groq",
+            "configured": bool(settings.groq_api_key),
+            "model": settings.groq_model,
+            "apiKeyConfigured": bool(settings.groq_api_key),
         },
     }
 
@@ -44,31 +44,31 @@ async def health(db: AsyncSession = Depends(get_db)):
 async def ai_test():
     settings = get_settings()
     try:
-        if not settings.gemini_api_key:
-            raise RuntimeError("Gemini API key is not configured")
-        from google import genai
+        if not settings.groq_api_key:
+            raise RuntimeError("Groq API key is not configured")
+        from groq import Groq
         from app.agents.investigation import extract_json
 
-        client = genai.Client(api_key=settings.gemini_api_key)
-        response = client.models.generate_content(
-            model=settings.gemini_model,
-            contents=(
-                "Return only valid JSON with keys summary and status. "
-                "Set summary to SentinelX Gemini test succeeded and status to ok."
-            ),
+        client = Groq(api_key=settings.groq_api_key)
+        response = client.chat.completions.create(
+            model=settings.groq_model,
+            messages=[{"role": "user", "content": "Return only valid JSON with keys summary and status. Set summary to SentinelX Groq test succeeded and status to ok."}],
+            response_format={"type": "json_object"},
+            temperature=0,
         )
-        report = extract_json(response.text)
+        text = response.choices[0].message.content or "{}"
+        report = extract_json(text)
         return {
             "configured": True,
-            "provider": "gemini",
-            "model": settings.gemini_model,
+            "provider": "groq",
+            "model": settings.groq_model,
             "result": report,
         }
     except Exception as error:
         return {
-            "configured": bool(settings.gemini_api_key),
-            "provider": "gemini",
-            "model": settings.gemini_model,
+            "configured": bool(settings.groq_api_key),
+            "provider": "groq",
+            "model": settings.groq_model,
             "available": False,
             "error": str(error),
         }
@@ -82,15 +82,16 @@ async def enroll_agent(payload: dict, db: AsyncSession = Depends(get_db)):
         raise error("name_required", "Server name is required")
     if criticality not in {"low", "medium", "high", "critical"}:
         raise error("invalid_criticality", "Criticality must be low, medium, high or critical")
+    settings = get_settings()
     return {
         "command": (
-            f"BACKEND_WS_URL=ws://192.168.118.1:8000/ws/agent "
+            f"BACKEND_WS_URL={settings.agent_backend_url} "
             f"SENTINELX_AGENT_NAME={uuid.uuid4()} "
             "python3 agent.py"
         ),
         "name": name,
         "criticality": criticality,
-        "backend_url": "ws://192.168.118.1:8000/ws/agent",
+        "backend_url": settings.agent_backend_url,
     }
 
 
@@ -391,6 +392,35 @@ async def response_actions(incidentId: str | None = None, db: AsyncSession = Dep
     return {"items": result}
 
 
+@router.get("/response-actions/{action_id}")
+async def response_action(action_id: str, db: AsyncSession = Depends(get_db)):
+    action = await db.get(ResponseAction, action_id)
+    if action is None:
+        raise error("action_not_found", "Response action not found", 404)
+    incident = await db.get(Incident, action.incident_id)
+    server = await db.get(Server, incident.server_id) if incident else None
+    verification = await db.execute(
+        select(VerificationLog)
+        .where(VerificationLog.action_id == action.id)
+        .order_by(VerificationLog.timestamp.desc())
+        .limit(1)
+    )
+    verification_row = verification.scalar_one_or_none()
+    return {
+        "id": action.id,
+        "incidentId": action.incident_id,
+        "serverId": incident.server_id if incident else "",
+        "serverHostname": server.hostname if server else None,
+        "sourceIp": action.target_ip,
+        "durationSeconds": action.duration,
+        "proposedRule": f"ufw insert 1 deny from {action.target_ip} to any port 22 proto tcp",
+        "expectedImpact": "Block the target source IP on SSH port 22.",
+        "approvalStatus": action.status,
+        "executionStatus": "executed" if action.status in {"executed", "rolled_back"} else "failed" if action.status == "failed" else "not_started",
+        "verificationStatus": verification_row.result if verification_row else "unknown",
+    }
+
+
 @router.post("/response-actions/{action_id}/approve")
 async def approve_action(action_id: str, payload: dict, db: AsyncSession = Depends(get_db)):
     action = await db.get(ResponseAction, action_id)
@@ -428,16 +458,13 @@ async def approve_action(action_id: str, payload: dict, db: AsyncSession = Depen
                 "expiry": action.expires_at.isoformat() + "Z",
             },
         })
-    if sent:
-        action.status = "dispatched"
-        action.dispatched_at = now
-        await db.commit()
+    broadcast_status = "dispatched" if sent else "approved"
     await dashboard_hub.broadcast_dashboard({
         "type": "action.updated",
         "timestamp": now.isoformat() + "Z",
-        "data": {"action_id": action.id, "status": "approved"},
+        "data": {"action_id": action.id, "status": broadcast_status},
     })
-    return {"id": action.id, "status": "approved"}
+    return {"id": action.id, "status": broadcast_status}
 
 
 @router.post("/response-actions/{action_id}/reject")

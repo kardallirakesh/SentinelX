@@ -2,8 +2,10 @@ import asyncio
 import json
 import os
 import platform
+import re
 import socket
 import sqlite3
+import subprocess
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -13,9 +15,12 @@ import psutil
 import websockets
 
 
-BACKEND_WS_URL = os.getenv("BACKEND_WS_URL", "ws://192.168.118.1:8000/ws/agent")
+BACKEND_WS_URL = os.getenv("BACKEND_WS_URL", "ws://127.0.0.1:8000/ws/agent")
 AGENT_ID_PATH = Path(os.getenv("AGENT_ID_PATH", "~/.sentinelx_agent_id")).expanduser()
 QUEUE_PATH = Path(os.getenv("QUEUE_PATH", "~/.sentinelx_queue.db")).expanduser()
+HELPER_PATH = os.getenv("SENTINELX_HELPER_PATH", "/usr/local/sbin/sentinelx_helper")
+AUTH_LOG = os.getenv("SENTINELX_AUTH_LOG", "/var/log/auth.log")
+AUDIT_LOG = os.getenv("SENTINELX_AUDIT_LOG", "/var/log/audit/audit.log")
 AGENT_VERSION = "1.0.0"
 
 
@@ -59,10 +64,7 @@ class MessageQueue:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(path), check_same_thread=False)
-        self.db.execute(
-            "CREATE TABLE IF NOT EXISTS queue "
-            "(message_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)"
-        )
+        self.db.execute("CREATE TABLE IF NOT EXISTS queue (message_id TEXT PRIMARY KEY, envelope TEXT NOT NULL)")
         self.db.commit()
 
     def put(self, envelope: dict) -> None:
@@ -73,13 +75,11 @@ class MessageQueue:
         self.db.commit()
 
     def pop_all(self) -> list[dict]:
-        rows = self.db.execute(
-            "SELECT envelope FROM queue ORDER BY rowid"
-        ).fetchall()
+        rows = self.db.execute("SELECT envelope FROM queue ORDER BY rowid").fetchall()
         return [json.loads(row[0]) for row in rows]
 
     def acknowledge(self, message_id: str) -> None:
-        self.db.execute("DELETE FROM queue WHERE message_id=?", (message_id,))
+        self.db.execute("DELETE FROM queue WHERE message_id=?", (message_id,),)
         self.db.commit()
 
 
@@ -114,8 +114,92 @@ def inventory() -> dict:
         "services": [],
         "ports": [],
         "users": [],
-        "firewall": {"status": "Not available"},
+        "firewall": {"status": "Available"},
     }
+
+
+def parse_auth_line(raw_line: str) -> dict | None:
+    line = raw_line.strip()
+    if not line:
+        return None
+    lower = line.lower()
+    if "failed password" in lower:
+        event_type = "ssh_invalid_user" if "invalid user" in lower else "ssh_auth_failure"
+        ip_match = re.search(r"from\s+(\S+)", lower)
+        user_match = re.search(r"for\s+(?:invalid user\s+)?(\S+)\s+from", lower)
+        return {
+            "event_type": event_type,
+            "source_ip": ip_match.group(1) if ip_match else None,
+            "username": user_match.group(1) if user_match else None,
+            "raw_line": line,
+        }
+    if "accepted password" in lower or "accepted publickey" in lower:
+        ip_match = re.search(r"from\s+(\S+)", lower)
+        user_match = re.search(r"for\s+(\S+)\s+from", lower)
+        return {
+            "event_type": "ssh_auth_success",
+            "source_ip": ip_match.group(1) if ip_match else None,
+            "username": user_match.group(1) if user_match else None,
+            "raw_line": line,
+        }
+    return None
+
+
+def parse_audit_line(raw_line: str) -> dict:
+    fields = {}
+    for key, value in re.findall(r"(?:^|\s)([A-Za-z_][A-Za-z0-9_]*)=([^\s]+)", raw_line):
+        fields[key] = value.strip('"').rstrip('"')
+    return {
+        "event_type": "audit_" + (str(fields.get("key") or fields.get("type") or "record")).lower(),
+        "audit_event_id": fields.get("serial") or fields.get("msg") or None,
+        "source_ip": fields.get("addr") or fields.get("rhost") or None,
+        "username": fields.get("acct") or fields.get("auid") or None,
+        "raw_line": raw_line.strip(),
+        "fields": fields,
+    }
+
+
+def tail_lines(path: str):
+    try:
+        file_handle = open(path, "r", encoding="utf-8", errors="replace")
+        file_handle.seek(0, os.SEEK_END)
+        inode = os.fstat(file_handle.fileno()).st_ino
+        while True:
+            line = file_handle.readline()
+            if line:
+                yield line
+                continue
+            try:
+                current = os.stat(path)
+                if current.st_ino != inode:
+                    file_handle.close()
+                    file_handle = open(path, "r", encoding="utf-8", errors="replace")
+                    inode = os.fstat(file_handle.fileno()).st_ino
+            except FileNotFoundError:
+                pass
+            yield None
+    except FileNotFoundError:
+        return
+
+
+def run_helper(action: str, ip: str) -> dict:
+    command = ["sudo", "-n", HELPER_PATH, action, ip]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        if result.stdout.strip():
+            try:
+                payload = json.loads(result.stdout)
+                payload["returncode"] = result.returncode
+                return payload
+            except json.JSONDecodeError:
+                pass
+        return {"success": result.returncode == 0, "output": result.stdout, "error": result.stderr, "returncode": result.returncode}
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return {"success": False, "output": "", "error": str(error), "returncode": None}
+
+
+def ipaddress_in_firewall_status(status_output: str, ip: str) -> bool:
+    return ip in status_output
 
 
 async def run() -> None:
@@ -134,7 +218,6 @@ async def run() -> None:
                     "IP": get_agent_ip(),
                     "agent_version": AGENT_VERSION,
                 })))
-                pending = {}
 
                 async def heartbeat() -> None:
                     while True:
@@ -144,7 +227,9 @@ async def run() -> None:
                 async def inventory_loop() -> None:
                     while True:
                         await asyncio.sleep(60)
-                        await websocket.send(json.dumps(envelope("inventory", agent_id, inventory())))
+                        message = envelope("inventory", agent_id, inventory())
+                        queue.put(message)
+                        await websocket.send(json.dumps(message))
 
                 async def metrics_loop() -> None:
                     previous = psutil.net_io_counters()
@@ -171,6 +256,46 @@ async def run() -> None:
                         await websocket.send(json.dumps(message))
                         previous = current
 
+                async def auth_loop() -> None:
+                    for raw_line in tail_lines(AUTH_LOG):
+                        if raw_line is None:
+                            await asyncio.sleep(0.25)
+                            continue
+                        parsed = parse_auth_line(raw_line)
+                        if parsed:
+                            message = envelope("event", agent_id, {
+                                "event_id": str(uuid.uuid4()),
+                                "event_type": parsed["event_type"],
+                                "timestamp": utc_now(),
+                                "source_ip": parsed["source_ip"],
+                                "username": parsed["username"],
+                                "raw_line": parsed["raw_line"],
+                                "fields": {"source": "auth.log"},
+                            })
+                            queue.put(message)
+                            await websocket.send(json.dumps(message))
+
+                async def audit_loop() -> None:
+                    for raw_line in tail_lines(AUDIT_LOG):
+                        if raw_line is None:
+                            await asyncio.sleep(0.25)
+                            continue
+                        if not raw_line.strip():
+                            continue
+                        parsed = parse_audit_line(raw_line)
+                        message = envelope("event", agent_id, {
+                            "event_id": str(uuid.uuid4()),
+                            "event_type": parsed["event_type"],
+                            "timestamp": utc_now(),
+                            "audit_event_id": parsed["audit_event_id"],
+                            "source_ip": parsed["source_ip"],
+                            "username": parsed["username"],
+                            "raw_line": parsed["raw_line"],
+                            "fields": parsed["fields"],
+                        })
+                        queue.put(message)
+                        await websocket.send(json.dumps(message))
+
                 async def receive() -> None:
                     async for raw in websocket:
                         payload = json.loads(raw)
@@ -178,11 +303,45 @@ async def run() -> None:
                             message_id = payload.get("message_id")
                             if payload.get("data", {}).get("accepted") and message_id:
                                 queue.acknowledge(str(message_id))
+                            continue
+                        if payload.get("type") != "command":
+                            continue
+                        data = payload.get("data") or {}
+                        command_id = str(data.get("command_id") or "")
+                        command_type = str(data.get("type") or "")
+                        ip = str(data.get("IP") or "")
+                        if command_type != "block_ip" or not command_id or not ip:
+                            continue
+                        result = await asyncio.to_thread(run_helper, "block", ip)
+                        command_result = envelope("command_result", agent_id, {
+                            "command_id": command_id,
+                            "success": bool(result.get("success")),
+                            "output": result.get("output", ""),
+                            "error": result.get("error", ""),
+                        })
+                        queue.put(command_result)
+                        await websocket.send(json.dumps(command_result))
+                        if result.get("success"):
+                            status = await asyncio.to_thread(run_helper, "status", ip)
+                            status_output = str(status.get("output") or "")
+                            rule_exists = ipaddress_in_firewall_status(status_output, ip)
+                            ufw_active = "Status: active" in status_output
+                            verification = envelope("verification_result", agent_id, {
+                                "command_id": command_id,
+                                "result": "verified" if rule_exists and ufw_active else "failed",
+                                "expected": {"ip": ip, "port": 22, "protocol": "tcp", "action": "deny"},
+                                "observed": {"ufw_status": status_output, "rule_exists": rule_exists, "ufw_active": ufw_active},
+                                "evidence": {"check_type": "ufw_state", "rule_exists": rule_exists, "ufw_active": ufw_active},
+                            })
+                            queue.put(verification)
+                            await websocket.send(json.dumps(verification))
 
                 tasks = [
                     asyncio.create_task(heartbeat()),
                     asyncio.create_task(inventory_loop()),
                     asyncio.create_task(metrics_loop()),
+                    asyncio.create_task(auth_loop()),
+                    asyncio.create_task(audit_loop()),
                     asyncio.create_task(receive()),
                 ]
                 await asyncio.gather(*tasks)
