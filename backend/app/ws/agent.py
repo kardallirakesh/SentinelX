@@ -229,7 +229,6 @@ async def process_agent_message(
         session.add(record)
         await session.flush()
         server.last_event = timestamp
-        incident = await detect_event(session, record, server.criticality)
         await session.commit()
         await dashboard_hub.broadcast_dashboard({
             "type": "event.new",
@@ -244,20 +243,9 @@ async def process_agent_message(
                 "message": (record.raw_message or event_type)[:200],
             },
         })
-        if incident is not None:
-            from app.orchestration.workflow import run_investigation
-            asyncio.create_task(run_investigation(incident.id))
-            await dashboard_hub.broadcast_dashboard({
-                "type": "incident.created",
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "data": {
-                    "incident_id": incident.id,
-                    "server_id": server.id,
-                    "rule": incident.rule,
-                    "severity": incident.severity,
-                    "risk_score": incident.risk_score,
-                },
-            })
+        # Strict manual-trigger policy: telemetry streams live 24/7, but NO agent
+        # (Detection / Investigation / Response / Verification) runs automatically
+        # until the operator clicks Start Scan.
         return True, None
 
     if message_type == "command_result":

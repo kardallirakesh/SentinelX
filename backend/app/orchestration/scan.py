@@ -35,7 +35,7 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.agents.advisory import generate_response_suggestions, verify_response_advice
+from app.agents.advisory import generate_response_suggestions, verify_response_advice, verify_response_v1_to_v6
 from app.agents.detection_agent import DetectionOutput, detect_window_findings
 from app.agents.integrity import run_integrity_audit
 from app.agents.investigation_agent import InvestigationInput, run_investigation
@@ -48,6 +48,7 @@ from app.agents.monitor import (
 from app.agents.registry import get_rule
 from app.agents.reports import build_final_report
 from app.agents.response_agent import ResponseInput, run_response, safety_gate
+from app.agents.script_lint import extract_evidence_targets, lint_and_render_script
 from app.agents.settings import AgentConfig, load_agent_config
 from app.agents.tools import build_evidence_pack
 from app.agents.verification_agent import VerificationInput, run_verification
@@ -922,20 +923,37 @@ def build_scan_graph(
                 server_id=state["server_id"],
             )
             inc_id = state.get("incident_id")
+            inv_rep = dict(inv_out.report)
+            if llm_callable is None:
+                ev_targets = extract_evidence_targets(top_finding, serial_events, snap.get("server") or {})
+                s_plan = list(inv_rep.get("script_plan") or [])
+                s_text, s_lint = lint_and_render_script(
+                    s_plan,
+                    incident_id=str(inc_id or state["scan_id"]),
+                    rule_id=str(top_finding.get("rule_id") or "unknown"),
+                    targets=ev_targets,
+                    protected_ips=set(cfg.protected_ips),
+                    allowlist=cfg.script_read_only_allowlist,
+                    primary_ip=top_finding.get("source_ip"),
+                    primary_user=top_finding.get("username"),
+                )
+                inv_rep["script_plan"] = s_plan
+                inv_rep["script_lint"] = s_lint
+                inv_rep["suggested_bash_script"] = s_text
             if inc_id:
                 existing_inv = await inv_session.get(Investigation, inc_id)
                 if existing_inv is None:
-                    inv_session.add(Investigation(incident_id=inc_id, report=inv_out.report, model=inv_out.model))
+                    inv_session.add(Investigation(incident_id=inc_id, report=inv_rep, model=inv_out.model))
                 else:
-                    existing_inv.report = inv_out.report
+                    existing_inv.report = inv_rep
                     existing_inv.model = inv_out.model
                 await inv_session.commit()
 
         return {
-            "investigation_result": inv_out.report,
+            "investigation_result": inv_rep,
             "agent_statuses": {"investigation": "COMPLETED"},
             "_step_note": f"Investigation complete ({inv_out.model})",
-            "_run_output": inv_out.report,
+            "_run_output": inv_rep,
         }
 
     # 4. Bouncer (Response policy — never calls LLM, never blocks without approval)
@@ -1006,14 +1024,16 @@ def build_scan_graph(
             else "NO_ACTION"
         )
         ai_suggestions: dict[str, Any] | None = None
-        if llm_callable is None and cfg.groq_api_key:
+        if llm_callable is None:
             ai_suggestions = await generate_response_suggestions(
                 finding=top_finding,
                 investigation_report=inv_report,
                 policy_decision=prelim_decision,
                 policy_reason=str(resp.policy_error or inv_report.get("recommendation_reason") or ""),
                 server_info=server_info,
+                events=rel_events,
                 config=cfg,
+                use_playbook_fallback=True,
             )
 
         # Blocks ALWAYS require human approval + valid allowlisted non-protected target
@@ -1366,7 +1386,17 @@ def build_scan_graph(
         top_f = max(findings_list, key=lambda f: float(f.get("risk_score") or 0)) if findings_list else None
         resp_dec = state.get("response_decision") if isinstance(state.get("response_decision"), dict) else {}
         inv_rep = state.get("investigation_result") if isinstance(state.get("investigation_result"), dict) else {}
-        resp_adv_ver = verify_response_advice(
+        resp_adv_ver = verify_response_v1_to_v6(
+            finding=top_f,
+            investigation_report=inv_rep if inv_rep else None,
+            response_advice=resp_dec.get("ai_suggestions") if isinstance(resp_dec.get("ai_suggestions"), dict) else None,
+            script_text=str(resp_dec.get("suggested_bash_script") or inv_rep.get("suggested_bash_script") or ""),
+            lint_report=inv_rep.get("script_lint") if isinstance(inv_rep.get("script_lint"), dict) else None,
+            events=[{k: v for k, v in e.items() if k != "timestamp_dt"} for e in audit_events],
+            server_info=snap.get("server") or {},
+            executed_action_result=ver_out if dispatched else None,
+            config=cfg,
+        ) if (inv_rep or resp_dec.get("ai_suggestions")) else verify_response_advice(
             finding=top_f,
             suggested_bash_script=str(resp_dec.get("suggested_bash_script") or inv_rep.get("suggested_bash_script") or ""),
             ai_suggestions=resp_dec.get("ai_suggestions") if isinstance(resp_dec.get("ai_suggestions"), dict) else None,
@@ -1400,6 +1430,31 @@ def build_scan_graph(
             "integrity_status": audit.get("status"),
             "markdown": final_rep_md,
         }
+        inc_id_art = state.get("incident_id")
+        if inc_id_art and top_f:
+            try:
+                from app.orchestration.loop import loop_manager
+                loop_manager.store.save_incident_artifacts(
+                    incident_id=str(inc_id_art),
+                    server_id=state["server_id"],
+                    rule_id=top_f.get("rule_id"),
+                    severity=top_f.get("severity"),
+                    risk_score=top_f.get("risk_score"),
+                    source_ip=top_f.get("source_ip"),
+                    cycle_id=state["scan_id"],
+                    investigation=inv_rep if inv_rep else None,
+                    script_plan=inv_rep.get("script_plan") if isinstance(inv_rep.get("script_plan"), list) else None,
+                    lint_report=inv_rep.get("script_lint") if isinstance(inv_rep.get("script_lint"), dict) else None,
+                    script_text=str(inv_rep.get("suggested_bash_script") or ""),
+                    response_advice=resp_dec.get("ai_suggestions") if isinstance(resp_dec.get("ai_suggestions"), dict) else None,
+                    verification=ver_out,
+                    integrity_audit=audit,
+                    report_json=final_rep_json,
+                    report_md=final_rep_md,
+                    agent_states={k: str(v).lower() for k, v in statuses.items()},
+                )
+            except Exception:
+                logger.exception("Failed persisting scan artifacts for incident_id=%s", inc_id_art)
         step_note = (
             f"Action: {ver_out.get('detailed_status', 'NOT_APPLICABLE')} | "
             f"AI Advice: {resp_adv_ver.get('status')} | "

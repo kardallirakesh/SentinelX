@@ -55,3 +55,30 @@ export async function apiRequest<T>(
   }
   return response.json() as Promise<T>;
 }
+
+export async function apiDownload(
+  path: string,
+  filenameFallback: string,
+  accessToken?: string,
+): Promise<void> {
+  const url = getApiUrl(path);
+  const headers = new Headers();
+  if (accessToken) headers.set('Authorization', `Bearer ${accessToken}`);
+  const response = await fetch(url, { headers });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new ApiHttpError(response.status, text || `Download failed (${response.status})`);
+  }
+  const cd = response.headers.get('Content-Disposition') || '';
+  const match = cd.match(/filename="([^"]+)"/i);
+  const filename = match?.[1] || filenameFallback;
+  const blob = await response.blob();
+  const objUrl = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(objUrl);
+}

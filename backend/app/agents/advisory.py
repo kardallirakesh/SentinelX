@@ -19,7 +19,7 @@ import re
 import time
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
-from app.agents.playbooks import PLAYBOOKS, get_playbook_for_rule
+from app.agents.playbooks import PLAYBOOKS, get_playbook
 from app.agents.registry import get_rule
 from app.agents.script_lint import extract_evidence_targets, lint_command_text
 from app.agents.settings import AgentConfig, load_agent_config
@@ -113,7 +113,8 @@ def _uncommented_lines(script: str) -> str:
 
 def _playbook_dict_for_finding(finding: Mapping[str, Any] | None) -> dict[str, Any]:
     rule_id = str((finding or {}).get("rule_id") or "")
-    pb = get_playbook_for_rule(rule_id) if rule_id else None
+    rule = get_rule(rule_id) if rule_id else None
+    pb = get_playbook(rule.remediation_playbook_id) if rule is not None else None
     if pb is None:
         pb = PLAYBOOKS.get("PB-GENERIC") or next(iter(PLAYBOOKS.values()))
     return pb.to_dict()

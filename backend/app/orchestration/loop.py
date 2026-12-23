@@ -744,6 +744,11 @@ class FiveAgentLoopManager:
                 config=cfg,
             )
             await self._broadcast_stage(server_id, "response", "running", incident_id=inc_id)
+            t0_resp = time.perf_counter()
+            agents = [a for a in agents if a.get("name") != "response"]
+            agents.append({"name": "response", "state": "running", "started_at": _iso(started_dt), "current_step": "Generating Groq response guidance"})
+            self._update_latest_pipeline(server_id, inc_id, finding, agents, status="running")
+
             bash_script = str(report.get("suggested_bash_script") or "")
             prelim_dec = "RESPOND_WITH_APPROVAL" if (out.permitted and rec == "block_ip" and source_ip) else str(out.selected_action or rec).upper()
             ai_suggestions = await generate_response_suggestions(
@@ -752,73 +757,41 @@ class FiveAgentLoopManager:
                 policy_decision=prelim_dec,
                 policy_reason=str(out.policy_error or report.get("recommendation_reason") or ""),
                 server_info=server_info,
+                events=all_events,
                 config=cfg,
+                use_playbook_fallback=True,
             )
-            if not out.permitted or rec != "block_ip" or not source_ip:
-                resp_res = {
-                    "recommendation": rec,
-                    "decision": prelim_dec,
-                    "selected_action": out.selected_action,
-                    "targetIp": source_ip,
-                    "policy": out.policy_error or "none",
-                    "reason": out.policy_error or str(report.get("recommendation_reason") or "Advisory guidance produced."),
-                    "utility": out.utility,
-                    "utility_table": out.utility_table,
-                    "suggested_bash_script": bash_script,
-                    "ai_suggestions": ai_suggestions,
-                }
-                agents.append({"name": "response", "state": "completed", "started_at": _iso(started_dt), "ended_at": _iso(), "result": resp_res})
-                self._update_latest_pipeline(server_id, inc_id, finding, agents, status="running")
-                await self._broadcast_stage(server_id, "response", "completed", incident_id=inc_id)
-                return {"response_output": resp_res, "response_action_id": None, "agents": agents}
-
-            async with SessionLocal() as session:
-                existing = (await session.execute(
-                    select(ResponseAction).where(
-                        ResponseAction.incident_id == inc_id,
-                        ResponseAction.type == "block_ip",
-                        ResponseAction.target_ip == source_ip,
-                        ResponseAction.status.in_(["proposed", "approved", "executed"]),
-                    )
-                )).scalar_one_or_none()
-                if existing is not None:
-                    action_id = existing.id
-                else:
-                    inc = await session.get(Incident, inc_id)
-                    if inc is not None:
-                        inc.status = "awaiting_approval"
-                    action = ResponseAction(
-                        incident_id=inc_id, type="block_ip", target_ip=source_ip,
-                        duration=out.duration_seconds, status="proposed",
-                        expires_at=_utcnow() + timedelta(seconds=cfg.approval_expiry_seconds),
-                    )
-                    session.add(action)
-                    await session.commit()
-                    action_id = action.id
-
+            dur_resp = round((time.perf_counter() - t0_resp) * 1000.0, 2)
+            resp_state_label = "completed"
             resp_res = {
-                "action": "block_ip",
-                "decision": "RESPOND_WITH_APPROVAL",
+                "recommendation": rec,
+                "decision": prelim_dec,
+                "selected_action": out.selected_action,
                 "targetIp": source_ip,
-                "durationSeconds": out.duration_seconds,
-                "approvalExpirySeconds": cfg.approval_expiry_seconds,
-                "policy": "permitted",
+                "policy": out.policy_error or "advisory_only",
+                "reason": out.policy_error or str(report.get("recommendation_reason") or "Advisory guidance produced."),
                 "utility": out.utility,
                 "utility_table": out.utility_table,
-                "idempotency_key": out.idempotency_key,
                 "suggested_bash_script": bash_script,
+                "script_lint": report.get("script_lint"),
                 "ai_suggestions": ai_suggestions,
+                "response_advice": ai_suggestions,
+                "duration_ms": dur_resp,
+                "auto_executed": False,
             }
-            agents.append({"name": "response", "state": "needs_approval", "started_at": _iso(started_dt), "result": resp_res, "response_action_id": action_id})
-            checkpoint_state = {**state, "response_output": resp_res, "response_action_id": action_id, "agents": agents}
-            self.store.save_incident_checkpoint(inc_id, server_id, "awaiting_approval", checkpoint_state)
-            self._update_latest_pipeline(server_id, inc_id, finding, agents, status="waiting_for_approval")
-            await dashboard_hub.broadcast_dashboard({
-                "type": "approval.pending",
-                "timestamp": _iso(),
-                "data": {"incident_id": inc_id, "action_id": action_id, "server_id": server_id, "target_ip": source_ip, "duration_seconds": out.duration_seconds},
-            })
-            return {"response_output": resp_res, "response_action_id": action_id, "approval_status": "proposed", "agents": agents}
+            agents = [a for a in agents if a.get("name") != "response"]
+            agents.append({"name": "response", "state": resp_state_label, "started_at": _iso(started_dt), "ended_at": _iso(), "duration_ms": dur_resp, "result": resp_res})
+            self.store.save_incident_artifacts(
+                incident_id=inc_id, server_id=server_id, rule_id=finding.get("rule_id"),
+                severity=finding.get("severity"), risk_score=finding.get("risk_score"),
+                source_ip=source_ip, cycle_id=state.get("cycle_id"),
+                response_advice=ai_suggestions,
+                agent_states={a["name"]: a["state"] for a in agents},
+            )
+            self._update_latest_pipeline(server_id, inc_id, finding, agents, status="running")
+            await self._broadcast_stage(server_id, "response", resp_state_label, incident_id=inc_id, duration_ms=dur_resp)
+            await self._broadcast_coalesced("response.ready", server_id, {"incident_id": inc_id, "server_id": server_id, "source": ai_suggestions.get("source"), "status": ai_suggestions.get("status")}, force=True)
+            return {"response_output": resp_res, "response_action_id": None, "agents": agents}
 
         async def node_integrity_and_report(state: IncidentState) -> dict[str, Any]:
             inc_id = state["incident_id"]
@@ -828,16 +801,41 @@ class FiveAgentLoopManager:
             agents = list(state.get("agents") or [])
             resp_out = state.get("response_output") if isinstance(state.get("response_output"), dict) else {}
             inv_rep = state.get("investigation_report") if isinstance(state.get("investigation_report"), dict) else {}
+            t0_ver = time.perf_counter()
             prom_ok: bool | None = None
             if cfg.prometheus_url:
                 prom_ok = (await get_prometheus_summary("cpu_usage", config=cfg)).get("status") == "ok"
 
             await self._broadcast_stage(server_id, "verification", "running", incident_id=inc_id)
-            resp_adv_ver = verify_response_advice(
+            agents = [a for a in agents if a.get("name") != "verification"]
+            agents.append({"name": "verification", "state": "running", "started_at": _iso(), "current_step": "Verifying V1-V6 & integrity"})
+            self._update_latest_pipeline(server_id, inc_id, finding, agents, status="running")
+
+            # Start live recurrence watch (V5)
+            started_watch = time.time()
+            watch_secs = int(cfg.recurrence_watch_seconds)
+            rec_state = {
+                "incident_id": inc_id,
+                "server_id": server_id,
+                "rule_id": str(finding.get("rule_id") or ""),
+                "source_ip": finding.get("source_ip"),
+                "status": "watching",
+                "started_at_epoch": started_watch,
+                "watch_seconds": watch_secs,
+                "seconds_remaining": watch_secs,
+                "new_events_seen": 0,
+            }
+            self._recurrence_watches[inc_id] = rec_state
+
+            ver_v1_v6 = verify_response_v1_to_v6(
                 finding=finding,
-                suggested_bash_script=str(resp_out.get("suggested_bash_script") or inv_rep.get("suggested_bash_script") or ""),
-                ai_suggestions=resp_out.get("ai_suggestions") if isinstance(resp_out.get("ai_suggestions"), dict) else None,
+                investigation_report=inv_rep if inv_rep else None,
+                response_advice=resp_out.get("ai_suggestions") if isinstance(resp_out.get("ai_suggestions"), dict) else None,
+                script_text=str(resp_out.get("suggested_bash_script") or inv_rep.get("suggested_bash_script") or ""),
+                lint_report=inv_rep.get("script_lint") if isinstance(inv_rep.get("script_lint"), dict) else resp_out.get("script_lint"),
+                events=monitoring.get("events") or [],
                 server_info=monitoring.get("server") or {},
+                recurrence=rec_state,
                 config=cfg,
             )
 
@@ -845,7 +843,7 @@ class FiveAgentLoopManager:
                 agents=agents, server_id=server_id, monitoring_evidence=monitoring,
                 findings=[finding] if finding else [],
                 investigation_report=state.get("investigation_report"),
-                response_actions=[resp_out] if resp_out.get("action") else [],
+                response_actions=[],
                 prometheus_reachable=prom_ok, config=cfg,
             )
             rep_json, rep_md = build_final_report(
@@ -853,21 +851,23 @@ class FiveAgentLoopManager:
                 monitoring_evidence=monitoring,
                 detection_result={"threat_detected": True, "severity": finding.get("severity", "medium"), "risk_score": finding.get("risk_score", 0.0), "findings": [finding] if finding else [], "category_states": []},
                 investigation_report=state.get("investigation_report"),
-                response_result=state.get("response_output"),
-                verification_result=state.get("verification_output"),
+                response_result=resp_out,
+                verification_result=ver_v1_v6,
                 integrity_audit=audit,
                 approval_record=state.get("approval_record"),
-                response_advice_verification=resp_adv_ver,
+                response_advice_verification=ver_v1_v6,
                 errors=state.get("errors") or [],
             )
+            dur_ver = round((time.perf_counter() - t0_ver) * 1000.0, 2)
             ver_result = {
-                "status": "not_applicable",
-                "detailed_status": "NOT_APPLICABLE",
-                "response_advice_verification": resp_adv_ver,
+                **ver_v1_v6,
+                "detailed_status": ver_v1_v6["status"],
+                "response_advice_verification": ver_v1_v6,
                 "integrity_audit": audit,
+                "duration_ms": dur_ver,
                 "final_report": {
                     "executive_summary": rep_json.get("executive_summary"),
-                    "response_verification": resp_adv_ver,
+                    "response_verification": ver_v1_v6,
                     "integrity_status": audit.get("status"),
                     "markdown": rep_md,
                 },
@@ -878,16 +878,30 @@ class FiveAgentLoopManager:
                 "state": "completed",
                 "started_at": _iso(),
                 "ended_at": _iso(),
-                "current_step": f"AI Advice: {resp_adv_ver.get('status')} | Integrity: {audit.get('status')}",
+                "duration_ms": dur_ver,
+                "current_step": f"{ver_v1_v6.get('status')} | Integrity: {audit.get('status')}",
                 "result": ver_result,
             })
+            self.store.save_incident_artifacts(
+                incident_id=inc_id, server_id=server_id, rule_id=finding.get("rule_id"),
+                severity=finding.get("severity"), risk_score=finding.get("risk_score"),
+                source_ip=finding.get("source_ip"), cycle_id=state.get("cycle_id"),
+                investigation=inv_rep if inv_rep else None,
+                script_plan=inv_rep.get("script_plan") if isinstance(inv_rep.get("script_plan"), list) else None,
+                lint_report=inv_rep.get("script_lint") if isinstance(inv_rep.get("script_lint"), dict) else None,
+                script_text=str(inv_rep.get("suggested_bash_script") or ""),
+                response_advice=resp_out.get("ai_suggestions") if isinstance(resp_out.get("ai_suggestions"), dict) else None,
+                verification=ver_result,
+                integrity_audit=audit,
+                report_json=rep_json,
+                report_md=rep_md,
+                agent_states={a["name"]: a["state"] for a in agents},
+            )
             self.store.save_incident_checkpoint(inc_id, server_id, "completed", {**state, "agents": agents, "integrity_audit": audit, "final_report": rep_json, "verification_output": ver_result})
             self._update_latest_pipeline(server_id, inc_id, finding, agents, status="completed", final_report=rep_json)
-            await dashboard_hub.broadcast_dashboard({
-                "type": "report.ready",
-                "timestamp": _iso(),
-                "data": {"incident_id": inc_id, "server_id": server_id, "integrity_status": audit.get("status"), "response_verification_status": resp_adv_ver.get("status")},
-            })
+            await self._broadcast_stage(server_id, "verification", "completed", incident_id=inc_id, duration_ms=dur_ver)
+            await self._broadcast_coalesced("verification.update", server_id, {"incident_id": inc_id, "server_id": server_id, "status": ver_v1_v6["status"], "recurrence": rec_state}, force=True)
+            await self._broadcast_coalesced("report.ready", server_id, {"incident_id": inc_id, "server_id": server_id, "integrity_status": audit.get("status"), "response_verification_status": ver_v1_v6.get("status")}, force=True)
             return {"verification_output": ver_result, "integrity_audit": audit, "final_report": rep_json, "final_report_markdown": rep_md, "agents": agents}
 
         g = StateGraph(IncidentState)
@@ -960,15 +974,23 @@ class FiveAgentLoopManager:
             dispatched: list[str] = []
             now_mono = asyncio.get_running_loop().time()
             redispatch_cooldown = max(60.0, float(cfg.investigation_cooldown_seconds))
+            sev_rank = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
             for finding in findings:
                 inc_id, is_new = await self._upsert_incident(server_id, finding, monitoring)
+                ev_count = len(finding.get("evidence_event_ids") or [])
+                cur_sev = sev_rank.get(str(finding.get("severity") or "low").lower(), 1)
                 if not is_new:
                     if inc_id in self._incident_tasks and not self._incident_tasks[inc_id].done():
                         continue
+                    prev_meta = self._last_dispatch_meta.get(inc_id) or {}
                     last_disp = self._last_dispatch_at.get(inc_id)
-                    if last_disp is not None and (now_mono - last_disp) < redispatch_cooldown:
+                    sev_increased = cur_sev > int(prev_meta.get("sev_rank", -1))
+                    ev_delta = (ev_count - int(prev_meta.get("ev_count", 0))) >= cfg.investigation_reinvestigate_event_delta
+                    cooldown_passed = (last_disp is None) or ((now_mono - last_disp) >= redispatch_cooldown)
+                    if not (sev_increased or ev_delta or cooldown_passed):
                         continue
                 self._last_dispatch_at[inc_id] = now_mono
+                self._last_dispatch_meta[inc_id] = {"sev_rank": cur_sev, "ev_count": ev_count}
                 dispatched.append(inc_id)
                 init_state: IncidentState = {
                     "cycle_id": state["cycle_id"],
@@ -982,6 +1004,7 @@ class FiveAgentLoopManager:
                     ],
                     "errors": [],
                 }
+                self._update_latest_pipeline(server_id, inc_id, finding, init_state["agents"], status="queued")
                 inc_graph = self.build_incident_graph()
                 self._incident_tasks[inc_id] = asyncio.create_task(inc_graph.ainvoke(init_state))
             return {"dispatched_incident_ids": dispatched}
@@ -996,8 +1019,55 @@ class FiveAgentLoopManager:
         g.add_edge("dispatch", END)
         return g.compile()
 
+    async def _update_recurrence_watches(self, server_id: str, monitoring: dict[str, Any], findings: list[dict[str, Any]]) -> None:
+        now_ep = time.time()
+        to_finish: list[str] = []
+        for inc_id, rec in list(self._recurrence_watches.items()):
+            if rec.get("server_id") != server_id or rec.get("status") != "watching":
+                continue
+            elapsed = max(0.0, now_ep - float(rec.get("started_at_epoch") or now_ep))
+            remaining = max(0, int(round(float(rec.get("watch_seconds") or 120) - elapsed)))
+            rec["seconds_remaining"] = remaining
+            matching = [
+                f for f in findings
+                if str(f.get("rule_id") or "") == str(rec.get("rule_id") or "")
+                and (not rec.get("source_ip") or f.get("source_ip") == rec.get("source_ip"))
+            ]
+            if matching:
+                rec["new_events_seen"] = int(rec.get("new_events_seen") or 0) + sum(len(m.get("evidence_event_ids") or []) for m in matching)
+                rec["status"] = "recurring"
+                to_finish.append(inc_id)
+            elif remaining <= 0:
+                rec["status"] = "not_seen"
+                to_finish.append(inc_id)
+            else:
+                await self._broadcast_coalesced("verification.update", server_id, {"incident_id": inc_id, "server_id": server_id, "recurrence": dict(rec)})
+        for inc_id in to_finish:
+            rec = self._recurrence_watches[inc_id]
+            art = self.store.get_incident_artifacts(inc_id)
+            if art and isinstance(art.get("verification"), dict):
+                ver = dict(art["verification"])
+                ver["recurrence"] = dict(rec)
+                for chk in ver.get("checks") or []:
+                    if chk.get("check_id") == "V5":
+                        chk["result"] = False if rec["status"] == "recurring" else True
+                        chk["status"] = "FAIL" if rec["status"] == "recurring" else "PASS"
+                        chk["detail"] = (
+                            f"Recurring: {rec['new_events_seen']} new matching event(s) arrived during watch."
+                            if rec["status"] == "recurring"
+                            else f"Not seen for {rec['watch_seconds']}s. No recurrence is not proof of remediation."
+                        )
+                self.store.save_incident_artifacts(incident_id=inc_id, server_id=server_id, verification=ver)
+                lp = self._latest_pipeline.get(server_id)
+                if lp and lp.get("incident_id") == inc_id:
+                    for ag in lp.get("agents") or []:
+                        if ag.get("name") == "verification":
+                            ag["result"] = ver
+            await self._broadcast_coalesced("verification.update", server_id, {"incident_id": inc_id, "server_id": server_id, "recurrence": dict(rec)}, force=True)
+
     async def run_single_cycle(self, server_id: str) -> dict[str, Any]:
         """Run one non-blocking tick of the watch graph for ``server_id``."""
+        t_cycle = time.perf_counter()
         await self.expire_stale_approvals()
         ctrl = self.store.get_control(server_id)
         cursor_dt = _parse_iso(ctrl.get("cursor_utc"))
@@ -1010,12 +1080,31 @@ class FiveAgentLoopManager:
                 "cursor_utc": cursor_dt,
                 "errors": [],
             })
+            cycle_ms = round((time.perf_counter() - t_cycle) * 1000.0, 2)
+            monitoring = result.get("monitoring_evidence") or {}
+            det_out = result.get("detection_output") or {}
+            findings = list(result.get("findings_to_dispatch") or [])
             dispatched = result.get("dispatched_incident_ids") or []
             new_cursor = result.get("new_cursor_utc") or _utcnow()
             strictly_new = int(result.get("strictly_new_events") or 0)
             empty = not dispatched
+
+            await self._update_recurrence_watches(server_id, monitoring, findings)
+
+            # Update lightweight in-memory clean-cycle agents so cards never sit stuck at "Waiting"
+            now_iso = _iso()
+            if empty:
+                clean_reason = "No threat detected this cycle."
+                self._latest_clean_agents[server_id] = [
+                    {"name": "monitor", "state": "completed", "started_at": now_iso, "ended_at": now_iso, "duration_ms": cycle_ms, "result": monitor_metadata_summary(monitoring)},
+                    {"name": "detection", "state": "completed", "started_at": now_iso, "ended_at": now_iso, "result": {**det_out, "findings": det_out.get("findings") or [], "severity": det_out.get("severity") or "informational"}},
+                    {"name": "investigation", "state": "skipped", "current_step": clean_reason, "skip_reason": clean_reason},
+                    {"name": "response", "state": "skipped", "current_step": clean_reason, "skip_reason": clean_reason},
+                    {"name": "verification", "state": "skipped", "current_step": clean_reason, "skip_reason": clean_reason},
+                ]
+
             now_mono = asyncio.get_running_loop().time()
-            should_persist = (not empty) or (strictly_new > 0) or (now_mono - self._last_empty_persist.get(server_id, -999.0) >= 10.0)
+            should_persist = (not empty) or (strictly_new > 0) or (now_mono - self._last_empty_persist.get(server_id, -999.0) >= self.config.loop_summary_persist_seconds)
             if should_persist:
                 cycle_count = self.store.update_tick(
                     server_id,
@@ -1033,15 +1122,18 @@ class FiveAgentLoopManager:
                 "server_id": server_id,
                 "cycle_id": cycle_id,
                 "cycle_count": cycle_count,
+                "cycle_duration_ms": cycle_ms,
                 "empty_cycle": empty,
                 "strictly_new_events": strictly_new,
+                "threats_this_cycle": len(findings),
+                "ai_queue_depth": self._ai_queue_depth,
                 "dispatched_incident_ids": dispatched,
-                "monitoring_degraded": bool((result.get("monitoring_evidence") or {}).get("monitoring_degraded")),
+                "monitoring_degraded": bool(monitoring.get("monitoring_degraded")),
                 "cursor_utc": _iso(new_cursor),
-                "tick_at_utc": _iso(),
+                "tick_at_utc": now_iso,
             }
             self._live_status[server_id] = status
-            await dashboard_hub.broadcast_dashboard({"type": "loop.tick", "timestamp": _iso(), "data": status})
+            await self._broadcast_coalesced("loop.tick", server_id, status)
             return status
         except Exception as exc:
             logger.exception("Watch cycle failed for server %s", server_id)
@@ -1096,6 +1188,57 @@ class FiveAgentLoopManager:
             "final_report": final_report,
         }
 
+    def _persist_stage_artifact(self, inc_id: str, server_id: str, cycle_id: str | None, finding: dict[str, Any], agents: list[dict[str, Any]]) -> None:
+        self.store.save_incident_artifacts(
+            incident_id=inc_id,
+            server_id=server_id,
+            rule_id=finding.get("rule_id"),
+            severity=finding.get("severity"),
+            risk_score=finding.get("risk_score"),
+            source_ip=finding.get("source_ip"),
+            cycle_id=cycle_id,
+            agent_states={str(a.get("name")): str(a.get("state")) for a in agents if a.get("name")},
+        )
+
+    def get_latest_snapshot(self, server_id: str) -> dict[str, Any]:
+        """Full snapshot for ``GET /api/v1/loop/latest`` and WS reconnect push."""
+        status = self.get_loop_status(server_id)
+        pipeline = self._latest_pipeline.get(server_id)
+        clean_agents = self._latest_clean_agents.get(server_id)
+        # Fallback to latest persisted artifact on restart so refresh never loses last run
+        if pipeline is None:
+            recent = self.store.list_reports(server_id=server_id, limit=1)
+            if recent:
+                art = self.store.get_incident_artifacts(recent[0]["incident_id"])
+                if art:
+                    st_map = art.get("agent_states") or {}
+                    pipeline = {
+                        "incident_id": art["incident_id"],
+                        "rule_id": art["rule_id"],
+                        "severity": art["severity"],
+                        "risk_score": art["risk_score"],
+                        "status": "completed",
+                        "updated_at_utc": art["updated_at_utc"],
+                        "agents": [
+                            {"name": "monitor", "state": st_map.get("monitor", "completed")},
+                            {"name": "detection", "state": st_map.get("detection", "completed"), "result": {"rule_id": art["rule_id"], "severity": art["severity"], "risk_score": art["risk_score"], "source_ip": art["source_ip"], "findings": [{}]}},
+                            {"name": "investigation", "state": st_map.get("investigation", "completed"), "result": art["investigation"]},
+                            {"name": "response", "state": st_map.get("response", "completed"), "result": {"ai_suggestions": art["response_advice"], "response_advice": art["response_advice"], "suggested_bash_script": art["script_text"], "script_lint": art["lint_report"]}},
+                            {"name": "verification", "state": st_map.get("verification", "completed"), "result": art["verification"]},
+                        ],
+                        "final_report": art["report_json"],
+                    }
+                    self._latest_pipeline[server_id] = pipeline
+        return {
+            **status,
+            "ai_queue_depth": self._ai_queue_depth,
+            "latest_pipeline": pipeline,
+            "clean_agents": clean_agents,
+            "active_recurrence_watches": {
+                k: v for k, v in self._recurrence_watches.items() if v.get("server_id") == server_id
+            },
+        }
+
     def get_loop_status(self, server_id: str) -> dict[str, Any]:
         ctrl = self.store.get_control(server_id)
         live = self._live_status.get(server_id) or {}
@@ -1105,8 +1248,10 @@ class FiveAgentLoopManager:
             "running": bool(running_task and not running_task.done()),
             "tick_interval_seconds": self.config.loop_tick_seconds,
             "live": live,
+            "ai_queue_depth": self._ai_queue_depth,
             "active_incident_tasks": sum(1 for t in self._incident_tasks.values() if not t.done()),
             "latest_pipeline": self._latest_pipeline.get(server_id),
+            "clean_agents": self._latest_clean_agents.get(server_id),
         }
 
     async def resume_persisted_loops(self) -> list[str]:

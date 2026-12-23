@@ -5,6 +5,16 @@ import { useSearchParams } from 'react-router-dom';
 import { ApiHttpError, ApiUnavailableError, apiRequest } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Button, EmptyState, Panel } from '../components/common';
+import {
+  IncidentFeedContainer,
+  InvestigationContainer,
+  ReportsContainer,
+  ResponseContainer,
+  VerificationContainer,
+  fetchIncidentArtifacts,
+  type IncidentFeedItem,
+  type ReportSummaryItem,
+} from '../components/AgentContainers';
 import { useDashboardSocket } from '../hooks/useDashboardSocket';
 import type {
   ResponseAction,
@@ -183,7 +193,7 @@ function ScanAgentCard({
 
   return (
     <section
-      className={`relative min-w-0 overflow-hidden rounded-[12px] border bg-[#121218] transition-[border-color,box-shadow] ${
+      className={`relative flex h-full min-w-0 flex-col overflow-hidden rounded-[12px] border bg-[#121218] transition-[border-color,box-shadow] ${
         isRunning ? 'scan-agent-running' : ''
       }`}
       style={{
@@ -405,6 +415,17 @@ export function AgentsPage() {
   const [expandedScanAgents, setExpandedScanAgents] = useState<Set<ScanAgentName>>(new Set());
   const [responseAction, setResponseAction] = useState<ResponseAction | null>(null);
   const [loopBusy, setLoopBusy] = useState(false);
+  const [pinnedIncidentId, setPinnedIncidentId] = useState<string | null>(null);
+  const [pinnedArtifacts, setPinnedArtifacts] = useState<{
+    investigation: unknown;
+    responseAdvice: unknown;
+    lintReport: unknown;
+    verification: unknown;
+    integrityAudit: unknown;
+  } | null>(null);
+  const [reportSeverity, setReportSeverity] = useState('');
+  const [eventIdFilter, setEventIdFilter] = useState<string | null>(null);
+  const [highlightedContainer, setHighlightedContainer] = useState<string | null>(null);
   const pendingSocketUpdates = useRef<unknown[]>([]);
   const socketUpdateTimer = useRef<number | null>(null);
   const { status: socketStatus, lastPayload } = useDashboardSocket(accessToken);
@@ -432,15 +453,28 @@ export function AgentsPage() {
       cycle_count: number;
       empty_cycle_count: number;
       tick_interval_seconds: number;
+      ai_queue_depth?: number;
       last_stage?: string | null;
       last_error?: string | null;
       active_incident_tasks?: number;
       live?: {
         cycle_count?: number;
+        cycle_duration_ms?: number;
         strictly_new_events?: number;
+        threats_this_cycle?: number;
+        ai_queue_depth?: number;
         dispatched_incident_ids?: string[];
         tick_at_utc?: string;
       };
+      clean_agents?: Array<{
+        name: string;
+        state: string;
+        current_step?: string;
+        skip_reason?: string;
+        started_at?: string;
+        ended_at?: string;
+        result?: unknown;
+      }> | null;
       latest_pipeline?: {
         incident_id?: string;
         rule_id?: string;
@@ -460,9 +494,27 @@ export function AgentsPage() {
         }>;
         final_report?: Record<string, unknown> | null;
       } | null;
-    }>(`/loop/status?server_id=${encodeURIComponent(selectedServerId)}`, accessToken),
+    }>(`/loop/latest?server_id=${encodeURIComponent(selectedServerId)}`, accessToken),
     enabled: Boolean(selectedServerId) && !history,
     refetchInterval: 2000,
+  });
+  const incidentFeedQuery = useQuery({
+    queryKey: ['incident-feed', accessToken, selectedServerId],
+    queryFn: () => apiRequest<{ items: IncidentFeedItem[]; total: number }>(
+      `/incidents?page=1&pageSize=20${selectedServerId ? `&server_id=${encodeURIComponent(selectedServerId)}` : ''}`,
+      accessToken,
+    ),
+    enabled: !history,
+    refetchInterval: 3000,
+  });
+  const reportsQuery = useQuery({
+    queryKey: ['reports-list', accessToken, selectedServerId, reportSeverity],
+    queryFn: () => apiRequest<{ items: ReportSummaryItem[] }>(
+      `/reports?limit=30${selectedServerId ? `&server_id=${encodeURIComponent(selectedServerId)}` : ''}${reportSeverity ? `&severity=${encodeURIComponent(reportSeverity)}` : ''}`,
+      accessToken,
+    ),
+    enabled: !history,
+    refetchInterval: 5000,
   });
   const liveEventsQuery = useQuery({
     queryKey: ['live-events', accessToken, selectedServerId],
@@ -805,9 +857,16 @@ export function AgentsPage() {
     if (
       payload?.type === 'loop.tick' ||
       payload?.type === 'agent.stage' ||
+      payload?.type === 'investigation.ready' ||
+      payload?.type === 'response.ready' ||
+      payload?.type === 'verification.update' ||
       payload?.type === 'report.ready'
     ) {
       void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['incident-feed'] });
+      if (payload?.type === 'report.ready' || payload?.type === 'verification.update') {
+        void queryClient.invalidateQueries({ queryKey: ['reports-list'] });
+      }
     }
     if (payload?.type === 'approval.pending') {
       void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
@@ -967,6 +1026,33 @@ export function AgentsPage() {
     } catch (error) {
       setScanNotice(error instanceof Error ? error.message : 'The scan could not be cancelled.');
     }
+  };
+
+  useEffect(() => {
+    if (!pinnedIncidentId) {
+      setPinnedArtifacts(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchIncidentArtifacts(pinnedIncidentId, accessToken).then(([inv, resp, ver]) => {
+      if (cancelled) return;
+      setPinnedArtifacts({
+        investigation: inv,
+        responseAdvice: resp?.advice ?? null,
+        lintReport: resp?.script_lint ?? null,
+        verification: ver?.verification ?? null,
+        integrityAudit: ver?.integrity_audit ?? null,
+      });
+    });
+    return () => { cancelled = true; };
+  }, [pinnedIncidentId, accessToken]);
+
+  const scrollToContainer = (agentName: ScanAgentName) => {
+    if (!['investigation', 'response', 'verification'].includes(agentName)) return;
+    const id = `container-${agentName}`;
+    setHighlightedContainer(agentName);
+    window.document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    window.setTimeout(() => setHighlightedContainer((cur) => (cur === agentName ? null : cur)), 1800);
   };
 
   const toggleLoop = async () => {
@@ -1135,10 +1221,16 @@ export function AgentsPage() {
                     {typeof loopStatusQuery.data.live?.strictly_new_events === 'number'
                       ? ` · new ${loopStatusQuery.data.live.strictly_new_events}`
                       : ''}
-                    {(loopStatusQuery.data.active_incident_tasks ?? 0) > 0
-                      ? ` · investigating ${loopStatusQuery.data.active_incident_tasks}`
-                      : ''}
                   </span>
+                )}
+                <span className="rounded border border-[#2A2A3A] bg-[#121218] px-1.5 py-0.5 font-mono text-[10px] text-[#9E9EAE]">
+                  last cycle {typeof loopStatusQuery.data?.live?.cycle_duration_ms === 'number' ? `${(loopStatusQuery.data.live.cycle_duration_ms / 1000).toFixed(2)} s` : '—'}
+                </span>
+                <span className="rounded border border-[#2A2A3A] bg-[#121218] px-1.5 py-0.5 font-mono text-[10px] text-[#9E9EAE]">
+                  AI queue {loopStatusQuery.data?.ai_queue_depth ?? loopStatusQuery.data?.live?.ai_queue_depth ?? 0}
+                </span>
+                {!loopStatusQuery.data?.running && (
+                  <span className="rounded border border-[#3E301F] bg-[#241B11] px-1.5 py-0.5 text-[10px] text-[#FBB064]">Paused</span>
                 )}
                 <button
                   type="button"
@@ -1206,21 +1298,58 @@ export function AgentsPage() {
       )}
 
       {!history && (() => {
-        const latestLoop = loopStatusQuery.data?.latest_pipeline ?? null;
+        const loopIsRunning = Boolean(loopStatusQuery.data?.running);
+        const latestLoop = loopIsRunning ? (loopStatusQuery.data?.latest_pipeline ?? null) : null;
+        const cleanAgentsRaw = loopIsRunning ? (loopStatusQuery.data?.clean_agents ?? null) : null;
         const scanTs = scanProgress?.updatedAtUtc ? new Date(scanProgress.updatedAtUtc).getTime() : 0;
         const loopTs = latestLoop?.updated_at_utc ? new Date(latestLoop.updated_at_utc).getTime() : 0;
-        const useLoop = Boolean(latestLoop && !scanRunning && loopTs > scanTs);
-        const loopAgentsMapped: ScanAgentProgress[] = (latestLoop?.agents ?? []).map((a) => ({
-          name: a.name as ScanAgentName,
-          state: (['waiting', 'running', 'needs_approval', 'completed', 'skipped', 'failed'].includes(a.state) ? a.state : 'waiting') as ScanAgentProgress['state'],
-          currentStep: a.current_step,
-          startedAtUtc: a.started_at,
-          endedAtUtc: a.ended_at,
-          result: a.result,
-          error: a.error,
-          responseActionId: a.response_action_id,
-        }));
-        const displayedAgents = useLoop ? loopAgentsMapped : (scanProgress?.agents ?? []);
+        const useLoop = Boolean(latestLoop && !scanRunning && loopTs >= scanTs);
+        const useClean = Boolean(!useLoop && !scanRunning && !scanProgress && cleanAgentsRaw?.length);
+        const mapArr = (arr: Array<{ name: string; state: string; current_step?: string; started_at?: string; ended_at?: string; result?: unknown; error?: string; response_action_id?: string }>): ScanAgentProgress[] =>
+          arr.map((a) => ({
+            name: a.name as ScanAgentName,
+            state: (['waiting', 'running', 'needs_approval', 'completed', 'skipped', 'failed'].includes(a.state) ? a.state : 'waiting') as ScanAgentProgress['state'],
+            currentStep: a.current_step,
+            startedAtUtc: a.started_at,
+            endedAtUtc: a.ended_at,
+            result: a.result,
+            error: a.error,
+            responseActionId: a.response_action_id,
+          }));
+        const displayedAgents = useLoop
+          ? mapArr(latestLoop?.agents ?? [])
+          : useClean
+            ? mapArr(cleanAgentsRaw ?? [])
+            : (scanProgress?.agents ?? []);
+
+        // Choose active incident displayed in Containers B/C/D (pinned > manual scan > running loop)
+        const activeIncId = pinnedIncidentId ?? (useLoop ? (latestLoop?.incident_id ?? null) : null);
+        const invAgent = displayedAgents.find((a) => a.name === 'investigation');
+        const respAgent = displayedAgents.find((a) => a.name === 'response');
+        const verAgent = displayedAgents.find((a) => a.name === 'verification');
+        const respRec = payloadRecord(respAgent?.result);
+        const verRec = payloadRecord(verAgent?.result);
+        const invResultForContainer = pinnedIncidentId && pinnedArtifacts ? pinnedArtifacts.investigation : invAgent?.result;
+        const respAdviceForContainer = pinnedIncidentId && pinnedArtifacts
+          ? pinnedArtifacts.responseAdvice
+          : (respRec?.response_advice ?? respRec?.ai_suggestions ?? null);
+        const lintForContainer = pinnedIncidentId && pinnedArtifacts
+          ? pinnedArtifacts.lintReport
+          : (payloadRecord(invResultForContainer)?.script_lint ?? respRec?.script_lint ?? null);
+        const scriptForContainer = typeof payloadRecord(invResultForContainer)?.suggested_bash_script === 'string'
+          ? String(payloadRecord(invResultForContainer)?.suggested_bash_script)
+          : (typeof respRec?.suggested_bash_script === 'string' ? respRec.suggested_bash_script : '');
+        const verForContainer = pinnedIncidentId && pinnedArtifacts
+          ? pinnedArtifacts.verification
+          : (verRec?.response_advice_verification ?? verRec ?? null);
+        const iaForContainer = pinnedIncidentId && pinnedArtifacts
+          ? pinnedArtifacts.integrityAudit
+          : (verRec?.integrity_audit ?? null);
+        const rawEvents = liveEventsQuery.data?.items ?? [];
+        const filteredEvents = eventIdFilter
+          ? rawEvents.filter((e) => e.id === eventIdFilter || e.id.startsWith(eventIdFilter))
+          : rawEvents;
+
         return (
         <>
           {useLoop && latestLoop ? (
@@ -1230,7 +1359,8 @@ export function AgentsPage() {
                 {latestLoop.rule_id ?? 'Finding'} ({latestLoop.severity ?? 'unknown'} · risk {latestLoop.risk_score ?? 0})
               </span>
               <span className="font-mono text-[11px] text-[#9E9EAE]">
-                {latestLoop.updated_at_utc ? new Date(latestLoop.updated_at_utc).toLocaleTimeString() : ''}
+                cycle #{loopStatusQuery.data?.live?.cycle_count ?? loopStatusQuery.data?.cycle_count ?? 0}
+                {latestLoop.updated_at_utc ? ` · ${new Date(latestLoop.updated_at_utc).toLocaleTimeString()}` : ''}
               </span>
             </div>
           ) : scanProgress?.noThreatDetected ? (
@@ -1240,23 +1370,26 @@ export function AgentsPage() {
           ) : null}
 
           <section aria-label="Five-agent scan pipeline">
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
+            <div className="grid items-stretch gap-3 md:grid-cols-2 xl:grid-cols-5">
               {SCAN_AGENT_ORDER.map((name, index) => {
                 const agent = displayedAgents.find((item) => item.name === name) ?? {
                   name,
                   state: 'waiting' as const,
                 };
                 return (
-                  <div key={name} className="relative min-w-0">
+                  <div key={name} className="relative h-full min-w-0">
                     <ScanAgentCard
                       agent={agent}
                       expanded={expandedScanAgents.has(name)}
-                      onExpand={() => setExpandedScanAgents((current) => {
-                        const next = new Set(current);
-                        if (next.has(name)) next.delete(name);
-                        else next.add(name);
-                        return next;
-                      })}
+                      onExpand={() => {
+                        setExpandedScanAgents((current) => {
+                          const next = new Set(current);
+                          if (next.has(name)) next.delete(name);
+                          else next.add(name);
+                          return next;
+                        });
+                        scrollToContainer(name);
+                      }}
                       responseAction={responseAction}
                       onApprove={(action) => setConfirmAction(action)}
                       onReject={(action) => setConfirmAction(action)}
@@ -1273,8 +1406,61 @@ export function AgentsPage() {
             </div>
           </section>
 
-          <Panel title={`Live event logs (every sec · ${liveEventsQuery.data?.total ?? 0} total)`}>
-            {liveEventsQuery.data?.items?.length ? (
+          <IncidentFeedContainer
+            incidents={incidentFeedQuery.data?.items ?? []}
+            loading={incidentFeedQuery.isLoading}
+            pinnedId={pinnedIncidentId}
+            onPin={setPinnedIncidentId}
+          />
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <InvestigationContainer
+              incidentId={activeIncId}
+              agentState={invAgent?.state ?? 'waiting'}
+              investigation={invResultForContainer}
+              lintReport={lintForContainer}
+              scriptText={scriptForContainer}
+              accessToken={accessToken}
+              onFilterEventId={(eid) => setEventIdFilter((cur) => (cur === eid ? null : eid))}
+              highlighted={highlightedContainer === 'investigation'}
+            />
+            <ResponseContainer
+              agentState={respAgent?.state ?? 'waiting'}
+              responseAdvice={respAdviceForContainer}
+              legacyAction={responseAction}
+              onApprove={(action) => setConfirmAction(action)}
+              onReject={(action) => setConfirmAction(action)}
+              highlighted={highlightedContainer === 'response'}
+            />
+          </div>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <VerificationContainer
+              verification={verForContainer}
+              integrityAudit={iaForContainer}
+              highlighted={highlightedContainer === 'verification'}
+            />
+            <ReportsContainer
+              reports={reportsQuery.data?.items ?? []}
+              severityFilter={reportSeverity}
+              onSeverityFilter={setReportSeverity}
+              accessToken={accessToken}
+            />
+          </div>
+
+          <Panel
+            title={`Live event logs (every sec · ${liveEventsQuery.data?.total ?? 0} total)`}
+            actions={eventIdFilter ? (
+              <button
+                type="button"
+                onClick={() => setEventIdFilter(null)}
+                className="rounded border border-[#2A2A3A] bg-[#16161F] px-2 py-0.5 font-mono text-[10px] text-[#C4B5FD]"
+              >
+                Filter: {eventIdFilter.slice(0, 10)}… ×
+              </button>
+            ) : undefined}
+          >
+            {filteredEvents.length ? (
               <div className="netops-scrollbar max-h-60 overflow-auto">
                 <table className="w-full text-left text-[12px]">
                   <thead className="sticky top-0 border-b border-[#22222E] bg-[#121218] text-[11px] uppercase tracking-[0.04em] text-[#7E7E90]">
@@ -1287,7 +1473,7 @@ export function AgentsPage() {
                     </tr>
                   </thead>
                   <tbody className="font-mono text-[#D8D8E4]">
-                    {liveEventsQuery.data.items.map((ev) => (
+                    {filteredEvents.map((ev) => (
                       <tr key={ev.id} className="border-b border-[#1D1D28] hover:bg-[#171721]">
                         <td className="whitespace-nowrap py-1.5 pr-3 text-[#9E9EAE]">{new Date(ev.timestampUtc).toLocaleTimeString()}</td>
                         <td className={`whitespace-nowrap py-1.5 pr-3 ${ev.type.includes('ssh_auth_failure') || ev.type.includes('ssh_invalid_user') ? 'text-[#F44E5E]' : ev.type.includes('anomaly') ? 'text-[#FBB064]' : 'text-[#C4B5FD]'}`}>{ev.type}</td>
@@ -1300,7 +1486,7 @@ export function AgentsPage() {
                 </table>
               </div>
             ) : (
-              <EmptyState title="No events yet" detail="Incoming agent events appear here every second as soon as they are collected." />
+              <EmptyState title="No events yet" detail={eventIdFilter ? 'No matching event in the latest 25 rows.' : 'Incoming agent events appear here every second as soon as they are collected.'} />
             )}
           </Panel>
         </>

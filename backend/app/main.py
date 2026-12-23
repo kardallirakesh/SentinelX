@@ -66,13 +66,10 @@ async def startup():
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         from app.db.session import ensure_additive_indexes
-        from app.orchestration.loop import loop_manager
         from app.orchestration.scan import recover_interrupted_scans
         await ensure_additive_indexes()
         await recover_interrupted_scans()
-        resumed = await loop_manager.resume_persisted_loops()
-        if resumed:
-            logger.info("Resumed 24/7 five-agent loop for %d server(s)", len(resumed))
+        # Strict manual-trigger policy: do NOT auto-resume background agent loops on startup.
     except (SQLAlchemyError, OSError, ConnectionError) as error:
         logger.error("Database initialization failed: %s", error)
 

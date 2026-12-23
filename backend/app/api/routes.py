@@ -307,9 +307,19 @@ async def dashboard_summary(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/incidents")
-async def incidents(page: int = 1, pageSize: int = 100, db: AsyncSession = Depends(get_db)):
-    count = (await db.execute(select(func.count()).select_from(Incident))).scalar_one()
-    result = await db.execute(select(Incident).order_by(Incident.last_seen.desc()).offset((page - 1) * pageSize).limit(pageSize))
+async def incidents(
+    page: int = 1,
+    pageSize: int = 100,
+    server_id: str | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    from app.orchestration.loop import loop_manager
+    base_q = select(Incident)
+    if server_id:
+        base_q = base_q.where(Incident.server_id == server_id)
+    count = (await db.execute(select(func.count()).select_from(base_q.subquery()))).scalar_one()
+    result = await db.execute(base_q.order_by(Incident.last_seen.desc()).offset((page - 1) * pageSize).limit(pageSize))
+    states_map = loop_manager.store.list_agent_states_by_incident(server_id)
     items = []
     for row in result.scalars():
         server = await db.get(Server, row.server_id)
@@ -323,7 +333,9 @@ async def incidents(page: int = 1, pageSize: int = 100, db: AsyncSession = Depen
             "sourceIp": row.source_ip,
             "status": row.status,
             "detectedAtUtc": row.first_seen.isoformat() + "Z",
+            "updatedAtUtc": row.last_seen.isoformat() + "Z",
             "ruleName": row.rule,
+            "agentStates": states_map.get(row.id) or {},
         })
     return {"items": items, "total": count, "page": page, "pageSize": pageSize}
 
@@ -364,9 +376,96 @@ async def incident_detail(incident_id: str, db: AsyncSession = Depends(get_db)):
 @router.get("/incidents/{incident_id}/investigation")
 async def investigation(incident_id: str, db: AsyncSession = Depends(get_db)):
     row = await db.get(Investigation, incident_id)
-    if row is None:
-        raise error("investigation_not_available", "Investigation not available", 404)
-    return row.report
+    if row is not None:
+        return row.report
+    from app.orchestration.loop import loop_manager
+    art = loop_manager.store.get_incident_artifacts(incident_id)
+    if art and art.get("investigation"):
+        return art["investigation"]
+    raise error("investigation_not_available", "Investigation not available", 404)
+
+
+@router.get("/incidents/{incident_id}/response")
+async def incident_response_advice(incident_id: str):
+    from app.orchestration.loop import loop_manager
+    art = loop_manager.store.get_incident_artifacts(incident_id)
+    if not art or not art.get("response_advice"):
+        raise error("response_not_available", "Response advice not available", 404)
+    return {
+        "incident_id": incident_id,
+        "advice": art["response_advice"],
+        "script_lint": art.get("lint_report"),
+        "updated_at_utc": art.get("updated_at_utc"),
+    }
+
+
+@router.get("/incidents/{incident_id}/verification")
+async def incident_verification(incident_id: str):
+    from app.orchestration.loop import loop_manager
+    art = loop_manager.store.get_incident_artifacts(incident_id)
+    if not art or not art.get("verification"):
+        raise error("verification_not_available", "Verification not available", 404)
+    return {
+        "incident_id": incident_id,
+        "verification": art["verification"],
+        "integrity_audit": art.get("integrity_audit"),
+        "updated_at_utc": art.get("updated_at_utc"),
+    }
+
+
+@router.get("/incidents/{incident_id}/script")
+async def download_incident_script(incident_id: str):
+    from fastapi.responses import PlainTextResponse
+    from app.orchestration.loop import loop_manager
+    art = loop_manager.store.get_incident_artifacts(incident_id)
+    if not art:
+        raise error("script_not_found", "Incident script not found", 404)
+    lint = art.get("lint_report") or {}
+    if lint.get("withheld") or not lint.get("passed") or not art.get("script_text"):
+        raise error(
+            "script_withheld",
+            str(lint.get("withhold_reason") or "Script withheld: failed safety lint"),
+            409,
+        )
+    safe_id = "".join(c for c in incident_id if c.isalnum() or c in "-_")[:48]
+    return PlainTextResponse(
+        content=str(art["script_text"]),
+        media_type="text/x-shellscript; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="sentinelx-script-{safe_id}.sh"'},
+    )
+
+
+@router.get("/incidents/{incident_id}/report")
+async def download_incident_report(incident_id: str, format: str = Query("md")):
+    from fastapi.responses import PlainTextResponse, Response as FastResponse
+    import json as _json
+    from app.orchestration.loop import loop_manager
+    art = loop_manager.store.get_incident_artifacts(incident_id)
+    if not art or (not art.get("report_json") and not art.get("report_md")):
+        raise error("report_not_found", "Incident report not available", 404)
+    safe_id = "".join(c for c in incident_id if c.isalnum() or c in "-_")[:48]
+    ts_tag = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    if format.lower() == "json":
+        return FastResponse(
+            content=_json.dumps(art.get("report_json") or {}, indent=2, default=str),
+            media_type="application/json; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="sentinelx-report-{safe_id}-{ts_tag}.json"'},
+        )
+    return PlainTextResponse(
+        content=str(art.get("report_md") or ""),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="sentinelx-report-{safe_id}-{ts_tag}.md"'},
+    )
+
+
+@router.get("/reports")
+async def list_reports(
+    server_id: str | None = None,
+    severity: str | None = None,
+    limit: int = Query(50, ge=1, le=200),
+):
+    from app.orchestration.loop import loop_manager
+    return {"items": loop_manager.store.list_reports(server_id=server_id, severity=severity, limit=limit)}
 
 
 @router.get("/agents/runs")
@@ -717,3 +816,9 @@ async def pause_live_loop(payload: dict, db: AsyncSession = Depends(get_db)):
 async def get_live_loop_status(server_id: str):
     from app.orchestration.loop import loop_manager
     return loop_manager.get_loop_status(server_id)
+
+
+@router.get("/loop/latest")
+async def get_live_loop_latest(server_id: str):
+    from app.orchestration.loop import loop_manager
+    return loop_manager.get_latest_snapshot(server_id)
