@@ -19,6 +19,7 @@ def build_final_report(
     verification_result: Mapping[str, Any] | None = None,
     integrity_audit: Mapping[str, Any] | None = None,
     approval_record: Mapping[str, Any] | None = None,
+    response_advice_verification: Mapping[str, Any] | None = None,
     skipped_stages: Sequence[Mapping[str, Any]] = (),
     errors: Sequence[str] = (),
 ) -> tuple[dict[str, Any], str]:
@@ -40,9 +41,15 @@ def build_final_report(
             + ("AI investigation was unavailable." if errors else "See findings and remediation checklist below.")
         )
     else:
+        win_mins = window.get("minutes", "?")
+        scope_label = (
+            "across live telemetry (no time-window limit)"
+            if win_mins == 0 or window.get("mode") == "live"
+            else f"within the {win_mins}-minute window"
+        )
         exec_summary = (
-            f"No threats detected on {server.get('hostname', 'unknown')} within the "
-            f"{window.get('minutes', '?')}-minute window based on available telemetry. "
+            f"No threats detected on {server.get('hostname', 'unknown')} {scope_label} "
+            f"based on available telemetry. "
             f"{len(absent_telemetry)} rule(s) lacked telemetry and were reported as INSUFFICIENT TELEMETRY or NOT SUPPORTED."
         )
 
@@ -104,7 +111,19 @@ def build_final_report(
         "alternative_explanations": list(investigation_report.get("alternative_explanations") or []) if isinstance(investigation_report, dict) else [],
         "evidence_support": investigation_report.get("evidence_support") if isinstance(investigation_report, dict) else None,
         "response_proposal": dict(response_result) if isinstance(response_result, Mapping) else None,
+        "suggested_bash_script": str((investigation_report or {}).get("suggested_bash_script") or "") if isinstance(investigation_report, Mapping) else "",
+        "script_lint": dict((investigation_report or {}).get("script_lint")) if isinstance(investigation_report, Mapping) and isinstance((investigation_report or {}).get("script_lint"), Mapping) else None,
+        "ai_response_suggestions": dict(response_result.get("ai_suggestions")) if isinstance(response_result, Mapping) and isinstance(response_result.get("ai_suggestions"), Mapping) else (dict(response_result) if isinstance(response_result, Mapping) and response_result.get("what_to_do_next") else None),
+        "response_verification": dict(response_advice_verification) if isinstance(response_advice_verification, Mapping) else None,
+        "ai_usage": {
+            "investigation_model": (investigation_report or {}).get("_model") if isinstance(investigation_report, Mapping) else None,
+            "response_model": (response_result.get("ai_suggestions") or {}).get("model") if isinstance(response_result, Mapping) and isinstance(response_result.get("ai_suggestions"), Mapping) else None,
+            "response_tokens": (response_result.get("ai_suggestions") or {}).get("tokens_used") if isinstance(response_result, Mapping) and isinstance(response_result.get("ai_suggestions"), Mapping) else None,
+            "response_duration_ms": (response_result.get("ai_suggestions") or {}).get("duration_ms") if isinstance(response_result, Mapping) and isinstance(response_result.get("ai_suggestions"), Mapping) else None,
+            "playbook_fallback_used": ((response_result.get("ai_suggestions") or {}).get("source") == "playbook_fallback") if isinstance(response_result, Mapping) and isinstance(response_result.get("ai_suggestions"), Mapping) else False,
+        },
         "approval_record": dict(approval_record) if isinstance(approval_record, Mapping) else None,
+        "footer": "Prototype. Suggestions only.",
         "verification": dict(verification_result) if isinstance(verification_result, Mapping) else None,
         "manual_removal": removal_info,
         "integrity_audit": dict(integrity_audit) if isinstance(integrity_audit, Mapping) else None,
@@ -151,6 +170,52 @@ def render_report_markdown(report: Mapping[str, Any]) -> str:
     for item in report.get("unknowns") or ["None recorded."]:
         lines.append(f"- {item}")
 
+    if report.get("suggested_bash_script"):
+        lint = report.get("script_lint") or {}
+        lint_line = (
+            f"Lint: syntax_ok={lint.get('syntax_ok')}, checked={lint.get('commands_checked', 0)}, rejected={lint.get('commands_rejected', 0)}"
+            if isinstance(lint, Mapping) and lint else ""
+        )
+        lines.extend(["", "## Suggested Bash Script (Review Only — Never Auto-Executed)"])
+        if lint_line:
+            lines.append(lint_line)
+        lines.extend(["```bash", str(report["suggested_bash_script"]), "```"])
+
+    adv = report.get("ai_response_suggestions")
+    if isinstance(adv, Mapping) and (adv.get("status") in {"completed", "ai_unavailable"} or adv.get("what_to_do_next")):
+        lines.extend(["", f"## Response Advice ({adv.get('label') or adv.get('source') or 'Groq'})"])
+        if adv.get("attack_explained") or adv.get("attack_summary"):
+            lines.append(str(adv.get("attack_explained") or adv.get("attack_summary")))
+        for item in adv.get("what_to_do_next") or []:
+            if isinstance(item, Mapping):
+                lines.append(f"- [ ] **[{item.get('priority', 'P2')} · {item.get('owner_team', 'SOC')} · {item.get('effort', 'medium')}]** {item.get('step')} — {item.get('why', '')}")
+            else:
+                lines.append(f"- [ ] {item}")
+        ht = adv.get("how_to_tackle")
+        if isinstance(ht, Mapping):
+            for k, title in (("immediate_containment", "Immediate Containment"), ("eradicate_and_recover", "Eradicate & Recover"), ("harden_long_term", "Harden Long Term")):
+                grp = ht.get(k) or []
+                if grp:
+                    lines.append(f"### {title}")
+                    for step in grp:
+                        lines.append(f"- {step}")
+        elif isinstance(ht, list):
+            for step in ht:
+                lines.append(f"- {step}")
+        for vf in adv.get("verify_fix") or []:
+            lines.append(f"- **Verify fix:** {vf}")
+        for w in adv.get("caveats") or adv.get("warnings") or []:
+            lines.append(f"- **Caveat:** {w}")
+        for r in adv.get("rollback_steps") or []:
+            lines.append(f"- **Rollback:** {r}")
+
+    rv = report.get("response_verification")
+    if isinstance(rv, Mapping) and rv.get("status") != "NOT_APPLICABLE":
+        lines.extend(["", f"## Verification ({rv.get('status')}, score: {rv.get('score', 'N/A')})"])
+        lines.append(str(rv.get("summary") or ""))
+        for chk in rv.get("checks") or []:
+            lines.append(f"- **[{chk.get('status')}] {chk.get('check_id')} {chk.get('title')}:** {chk.get('detail') or chk.get('evidence') or ''}")
+
     checklist = list(report.get("remediation_checklist") or [])
     if checklist:
         lines.extend(["", "## Remediation Checklist (Human-Suggested Only)"])
@@ -172,4 +237,5 @@ def render_report_markdown(report: Mapping[str, Any]) -> str:
     lines.extend(["", "## Limitations"])
     for lim in report.get("limitations") or []:
         lines.append(f"- {lim}")
+    lines.extend(["", "---", str(report.get("footer") or "Prototype. Suggestions only.")])
     return "\n".join(lines)

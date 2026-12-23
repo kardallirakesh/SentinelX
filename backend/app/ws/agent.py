@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import logging
 import uuid
 import asyncio
 from datetime import datetime, timezone
@@ -12,6 +13,7 @@ from app.db.session import SessionLocal
 from app.detection.detector import detect_event
 from app.ws.hub import dashboard_hub
 
+logger = logging.getLogger("sentinelx.ws.agent")
 router = APIRouter()
 settings = get_settings()
 
@@ -65,22 +67,27 @@ async def update_running_scan_for_action(
     response_state: str,
     verification_state: str | None = None,
     verification_result: dict | None = None,
-) -> None:
+) -> str | None:
+    """Locate the exact scan linked to ``action.id`` (never guessing by status)."""
+    from app.orchestration.checkpointer import get_checkpointer
+
     incident = await session.get(Incident, action.incident_id)
     if incident is None:
-        return
-    result = await session.execute(
-        select(Scan)
-        .where(Scan.server_id == incident.server_id, Scan.status == "running")
-        .order_by(Scan.updated_at.desc())
-        .limit(1)
-    )
-    scan = result.scalar_one_or_none()
+        return None
+    linked_scan_id = await get_checkpointer().get_scan_for_action(action.id)
+    if not linked_scan_id:
+        logger.warning("No linked scan_id found for action_id=%s (incident_id=%s)", action.id, action.incident_id)
+        return None
+    scan = await session.get(Scan, linked_scan_id)
     if scan is None:
-        return
+        logger.warning("Linked scan_id=%s not found for action_id=%s", linked_scan_id, action.id)
+        return None
     progress = dict(scan.progress or {})
     agents = list(progress.get("agents", []))
     agent_map = {str(item.get("name")): dict(item) for item in agents}
+    ordered_names = ("monitor", "detection", "investigation", "response", "verification")
+    if "monitor" in agent_map:
+        agent_map["monitor"] = agent_map["monitor"]
     agent_map["detection"] = agent_map.get("detection", {"name": "detection", "state": "completed"})
     agent_map["investigation"] = agent_map.get("investigation", {"name": "investigation", "state": "completed"})
     agent_map["response"] = {
@@ -106,10 +113,7 @@ async def update_running_scan_for_action(
             "current_step": "Waiting for independent firewall-state verification",
         }
     progress["agents"] = [
-        agent_map["detection"],
-        agent_map["investigation"],
-        agent_map["response"],
-        agent_map["verification"],
+        agent_map[name] for name in ordered_names if name in agent_map
     ]
     if verification_state is not None:
         scan.status = "completed" if verification_state == "verified" else "failed"
@@ -126,6 +130,7 @@ async def update_running_scan_for_action(
             "agents": progress["agents"],
         },
     })
+    return scan.id
 
 
 async def process_agent_message(
@@ -234,6 +239,9 @@ async def process_agent_message(
                 "server_id": server.id,
                 "type": event_type,
                 "timestampUtc": timestamp.isoformat() + "Z",
+                "source_ip": record.source_ip,
+                "username": record.username,
+                "message": (record.raw_message or event_type)[:200],
             },
         })
         if incident is not None:
@@ -259,7 +267,7 @@ async def process_agent_message(
             action.status = "executed" if data.get("success") else "failed"
             action.executed_at = datetime.utcnow()
             action.result = data
-            await update_running_scan_for_action(
+            linked_scan_id = await update_running_scan_for_action(
                 session,
                 action,
                 "completed" if data.get("success") else "failed",
@@ -270,6 +278,18 @@ async def process_agent_message(
                 "timestamp": datetime.utcnow().isoformat() + "Z",
                 "data": {"action_id": action.id, "status": action.status},
             })
+            # If command failed (no verification_result will arrive), resume the paused graph now
+            if linked_scan_id and not data.get("success"):
+                from app.orchestration.scan import resume_scan
+                try:
+                    await resume_scan(linked_scan_id, {
+                        "timeout": False,
+                        "success": False,
+                        "action_id": action.id,
+                        "error": data.get("error") or "Agent command failed",
+                    })
+                except Exception:
+                    logger.exception("Failed resuming scan_id=%s after failed command_result action_id=%s", linked_scan_id, action.id)
         return True, None
 
     if message_type == "verification_result":
@@ -292,7 +312,7 @@ async def process_agent_message(
                 action.status = "executed"
             elif result == "failed":
                 action.status = "failed"
-            await update_running_scan_for_action(
+            linked_scan_id = await update_running_scan_for_action(
                 session,
                 action,
                 "completed" if result == "verified" else "failed",
@@ -311,6 +331,20 @@ async def process_agent_message(
                 "timestamp": datetime.utcnow().isoformat() + "Z",
                 "data": {"action_id": action.id, "result": result},
             })
+            if linked_scan_id:
+                from app.orchestration.scan import resume_scan
+                try:
+                    await resume_scan(linked_scan_id, {
+                        "timeout": False,
+                        "success": result == "verified",
+                        "action_id": action.id,
+                        "verification_result": result,
+                        "expected": data.get("expected") or {},
+                        "observed": data.get("observed") or {},
+                        "evidence": data.get("evidence") or {},
+                    })
+                except Exception:
+                    logger.exception("Failed resuming scan_id=%s after verification_result action_id=%s", linked_scan_id, action.id)
         return True, None
 
     return False, f"Unsupported message type: {message_type}"
@@ -388,7 +422,7 @@ async def agent_socket(websocket: WebSocket):
                 },
             })
 
-            if accepted:
+            if accepted and message_type == "hello":
                 await dashboard_hub.connect_agent(
                     agent_id,
                     websocket,

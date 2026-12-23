@@ -101,6 +101,7 @@ export interface ResponseAction {
 }
 
 export type ScanAgentName =
+  | 'monitor'
   | 'detection'
   | 'investigation'
   | 'response'
@@ -128,7 +129,7 @@ export interface ScanAgentProgress {
 export interface ScanProgress {
   scanId: string;
   serverId: string;
-  windowMinutes: 5 | 15 | 60;
+  windowMinutes: 0 | 5 | 15 | 60;
   status: 'running' | 'completed' | 'failed';
   threatDetected?: boolean;
   noThreatDetected?: boolean;

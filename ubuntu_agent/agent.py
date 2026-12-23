@@ -22,6 +22,8 @@ HELPER_PATH = os.getenv("SENTINELX_HELPER_PATH", "/usr/local/sbin/sentinelx_help
 AUTH_LOG = os.getenv("SENTINELX_AUTH_LOG", "/var/log/auth.log")
 AUDIT_LOG = os.getenv("SENTINELX_AUDIT_LOG", "/var/log/audit/audit.log")
 AGENT_VERSION = "1.0.0"
+METRICS_INTERVAL_SECONDS = max(1, int(os.getenv("METRICS_INTERVAL_SECONDS", "1")))
+HEARTBEAT_INTERVAL_SECONDS = max(1, int(os.getenv("HEARTBEAT_INTERVAL_SECONDS", "5")))
 
 
 def utc_now() -> str:
@@ -221,7 +223,7 @@ async def run() -> None:
 
                 async def heartbeat() -> None:
                     while True:
-                        await asyncio.sleep(10)
+                        await asyncio.sleep(HEARTBEAT_INTERVAL_SECONDS)
                         await websocket.send(json.dumps(envelope("heartbeat", agent_id, {})))
 
                 async def inventory_loop() -> None:
@@ -234,7 +236,7 @@ async def run() -> None:
                 async def metrics_loop() -> None:
                     previous = psutil.net_io_counters()
                     while True:
-                        await asyncio.sleep(5)
+                        await asyncio.sleep(METRICS_INTERVAL_SECONDS)
                         current = psutil.net_io_counters()
                         memory = psutil.virtual_memory()
                         disk = psutil.disk_usage("/")
@@ -247,8 +249,8 @@ async def run() -> None:
                                 "cpu_usage_percent": psutil.cpu_percent(interval=None),
                                 "memory_usage_percent": memory.percent,
                                 "disk_usage_percent": disk.percent,
-                                "network_upload_bytes_per_second": max(0, current.bytes_sent - previous.bytes_sent) / 5,
-                                "network_download_bytes_per_second": max(0, current.bytes_recv - previous.bytes_recv) / 5,
+                                "network_upload_bytes_per_second": max(0, current.bytes_sent - previous.bytes_sent) / METRICS_INTERVAL_SECONDS,
+                                "network_download_bytes_per_second": max(0, current.bytes_recv - previous.bytes_recv) / METRICS_INTERVAL_SECONDS,
                                 "process_count": len(psutil.pids()),
                             },
                         })

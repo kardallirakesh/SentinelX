@@ -27,7 +27,7 @@ class ConnectionHub:
 
     async def connect_agent(self, agent_id: str, websocket: WebSocket) -> None:
         old = self.agents.get(agent_id)
-        if old is not None:
+        if old is not None and old is not websocket:
             try:
                 await old.close(code=1001)
             except Exception:

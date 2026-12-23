@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from datetime import datetime, timezone
 from typing import Any, Mapping, Sequence
 
@@ -14,11 +16,42 @@ from app.agents.scoring import (
     compute_verification_status as _compute_verification_status,
     map_verification_to_ui,
 )
+from app.agents.settings import AgentConfig, load_agent_config
 from app.agents.ufw_parser import (
     MANUAL_REMOVAL_NOTE,
     manual_removal_command,
+    parse_ufw_rule_absent,
     parse_ufw_rule_order,
 )
+
+
+_CONTAINER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+
+
+def validate_lab_probe_config(config: AgentConfig | None = None) -> tuple[bool, str]:
+    """Validate optional C4 probe config without executing any shell command."""
+    cfg = config or load_agent_config()
+    if not cfg.lab_probe_container or not cfg.lab_probe_target_ip:
+        return False, "LAB_PROBE_CONTAINER / LAB_PROBE_TARGET_IP not configured; C4 remains None."
+    if not _CONTAINER_NAME_RE.match(cfg.lab_probe_container):
+        return False, f"Invalid LAB_PROBE_CONTAINER name: {cfg.lab_probe_container!r}"
+    try:
+        ipaddress.ip_address(cfg.lab_probe_target_ip)
+    except ValueError:
+        return False, f"Invalid LAB_PROBE_TARGET_IP: {cfg.lab_probe_target_ip!r}"
+    if not (1 <= int(cfg.lab_probe_port) <= 65535):
+        return False, f"Invalid LAB_PROBE_PORT: {cfg.lab_probe_port}"
+    return True, "Probe configuration valid."
+
+
+def verify_rule_removed(ufw_status: str | None, target_ip: str | None, port: int = 22, protocol: str = "tcp") -> dict[str, Any]:
+    """Verify an expired/unblocked UFW rule is actually absent from fresh status output."""
+    absent, details = parse_ufw_rule_absent(ufw_status, target_ip, port=port, protocol=protocol)
+    return {
+        "rule_removed_after_expiry": absent,
+        "status": "verified" if absent is True else "failed" if absent is False else "unknown",
+        "details": details,
+    }
 
 
 class VerificationInput(BaseModel):

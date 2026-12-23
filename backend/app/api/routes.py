@@ -40,6 +40,12 @@ async def health(db: AsyncSession = Depends(get_db)):
     }
 
 
+@router.get("/observability/status")
+async def observability_status():
+    from app.agents.observability import check_observability_status
+    return await check_observability_status()
+
+
 @router.post("/ai/test")
 async def ai_test():
     settings = get_settings()
@@ -188,9 +194,13 @@ async def events(
     type: str | None = None,
     source: str | None = None,
     severity: str | None = None,
+    serverId: str | None = None,
     db: AsyncSession = Depends(get_db),
 ):
     query = select(SecurityEvent)
+
+    if serverId:
+        query = query.where(SecurityEvent.server_id == serverId)
 
     if type:
         query = query.where(SecurityEvent.type.ilike(f"%{type}%"))
@@ -447,6 +457,11 @@ async def approve_action(action_id: str, payload: dict, db: AsyncSession = Depen
     if action.expires_at <= now:
         action.status = "expired"
         await db.commit()
+        from app.orchestration.checkpointer import get_checkpointer
+        from app.orchestration.scan import resume_scan
+        linked_scan_id = await get_checkpointer().get_scan_for_action(action.id)
+        if linked_scan_id:
+            await resume_scan(linked_scan_id, {"decision": "expired", "operator": None, "utc_time": now.isoformat() + "Z"})
         raise error("action_expired", "Response action has expired", 409)
     if action.status != "proposed":
         raise error("invalid_action_state", f"Action cannot be approved from {action.status}", 409)
@@ -456,26 +471,37 @@ async def approve_action(action_id: str, payload: dict, db: AsyncSession = Depen
     action.status = "approved"
     action.operator_name = operator_name
     action.updated_at = now
-    session = db
     db.add(AuditLog(actor=operator_name, action="approve", object=f"response_action:{action.id}", timestamp=now))
-    await session.commit()
-    incident = await db.get(Incident, action.incident_id)
-    server = await db.get(Server, incident.server_id) if incident else None
-    sent = False
-    if server:
-        sent = await dashboard_hub.send_agent(server.agent_id, {
-            "type": "command",
-            "version": 1,
-            "message_id": str(uuid.uuid4()),
-            "data": {
-                "command_id": action.id,
-                "type": "block_ip",
-                "IP": action.target_ip,
-                "duration": action.duration,
-                "expiry": action.expires_at.isoformat() + "Z",
-            },
+    await db.commit()
+
+    from app.orchestration.checkpointer import get_checkpointer
+    from app.orchestration.scan import resume_scan
+    linked_scan_id = await get_checkpointer().get_scan_for_action(action.id)
+    if linked_scan_id:
+        res = await resume_scan(linked_scan_id, {
+            "decision": "approved",
+            "operator": operator_name,
+            "utc_time": now.isoformat() + "Z",
         })
-    broadcast_status = "dispatched" if sent else "approved"
+        broadcast_status = "dispatched" if res.get("resumed") else "approved"
+    else:
+        incident = await db.get(Incident, action.incident_id)
+        server = await db.get(Server, incident.server_id) if incident else None
+        sent = False
+        if server:
+            sent = await dashboard_hub.send_agent(server.agent_id, {
+                "type": "command",
+                "version": 1,
+                "message_id": str(uuid.uuid4()),
+                "data": {
+                    "command_id": action.id,
+                    "type": "block_ip",
+                    "IP": action.target_ip,
+                    "duration": action.duration,
+                    "expiry": action.expires_at.isoformat() + "Z",
+                },
+            })
+        broadcast_status = "dispatched" if sent else "approved"
     await dashboard_hub.broadcast_dashboard({
         "type": "action.updated",
         "timestamp": now.isoformat() + "Z",
@@ -504,6 +530,16 @@ async def reject_action(action_id: str, payload: dict, db: AsyncSession = Depend
     action.updated_at = now
     db.add(AuditLog(actor=operator_name, action="reject", object=f"response_action:{action.id}", timestamp=now))
     await db.commit()
+    from app.orchestration.checkpointer import get_checkpointer
+    from app.orchestration.scan import resume_scan
+    linked_scan_id = await get_checkpointer().get_scan_for_action(action.id)
+    if linked_scan_id:
+        await resume_scan(linked_scan_id, {
+            "decision": "rejected",
+            "operator": operator_name,
+            "reason": reason,
+            "utc_time": now.isoformat() + "Z",
+        })
     await dashboard_hub.broadcast_dashboard({
         "type": "action.updated",
         "timestamp": now.isoformat() + "Z",
@@ -546,9 +582,9 @@ async def audit_logs(db: AsyncSession = Depends(get_db)):
 @router.post("/scans")
 async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
     server_id = str(payload.get("server_id") or "")
-    window_minutes = payload.get("window_minutes")
-    if window_minutes not in {5, 15, 60}:
-        raise error("invalid_window", "window_minutes must be 5, 15 or 60")
+    window_minutes = payload.get("window_minutes", 0)
+    if window_minutes not in {0, 5, 15, 60}:
+        raise error("invalid_window", "window_minutes must be 0 (live), 5, 15 or 60")
     server = await db.get(Server, server_id)
     if server is None:
         raise error("server_not_found", "Server not found", 404)
@@ -557,8 +593,12 @@ async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
         heartbeat_age = (datetime.utcnow() - server.last_heartbeat).total_seconds()
     if heartbeat_age is None or heartbeat_age > 20:
         raise error("server_offline", "The server is offline or already being scanned", 409)
+    from app.orchestration.scan import run_scan
+    from app.orchestration.task_manager import scan_task_manager
+    if scan_task_manager.active_scan_for_server(server_id):
+        raise error("scan_in_progress", "The server is offline or already being scanned", 409)
     existing = await db.execute(
-        select(Scan).where(Scan.server_id == server_id, Scan.status == "running")
+        select(Scan).where(Scan.server_id == server_id, Scan.status.in_(["running", "waiting_for_approval"]))
     )
     if existing.scalar_one_or_none():
         raise error("scan_in_progress", "The server is offline or already being scanned", 409)
@@ -571,10 +611,11 @@ async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
     db.add(scan)
     await db.commit()
     agents = [
-        {"name": "detection", "state": "waiting"},
-        {"name": "investigation", "state": "waiting"},
-        {"name": "response", "state": "waiting"},
-        {"name": "verification", "state": "waiting"},
+        {"name": "monitor", "state": "waiting", "lifecycle_status": "PENDING"},
+        {"name": "detection", "state": "waiting", "lifecycle_status": "PENDING"},
+        {"name": "investigation", "state": "waiting", "lifecycle_status": "PENDING"},
+        {"name": "response", "state": "waiting", "lifecycle_status": "PENDING"},
+        {"name": "verification", "state": "waiting", "lifecycle_status": "PENDING"},
     ]
     scan.progress = {"agents": agents}
     await db.commit()
@@ -589,8 +630,7 @@ async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
             "agents": agents,
         },
     })
-    from app.orchestration.scan import run_scan
-    asyncio.create_task(run_scan(scan.id))
+    scan_task_manager.start_scan(scan.id, server_id, lambda sid=scan.id: run_scan(sid))
     return {"scan_id": scan.id}
 
 
@@ -599,24 +639,33 @@ async def get_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
     scan = await db.get(Scan, scan_id)
     if scan is None:
         raise error("scan_not_found", "Scan not found", 404)
+    prog = dict(scan.progress or {})
     return {
         "scanId": scan.id,
         "serverId": scan.server_id,
         "windowMinutes": scan.window_minutes,
         "status": scan.status,
-        "threatDetected": scan.progress.get("threatDetected"),
-        "noThreatDetected": scan.progress.get("noThreatDetected"),
-        "agents": scan.progress.get("agents", []),
+        "threatDetected": prog.get("threatDetected"),
+        "noThreatDetected": prog.get("noThreatDetected"),
+        "agents": prog.get("agents", []),
         "updatedAtUtc": scan.updated_at.isoformat() + "Z",
+        "window": prog.get("window"),
+        "agentStatuses": prog.get("agentStatuses", {}),
+        "agentExecutionTimes": prog.get("agentExecutionTimes", {}),
+        "executionTrace": prog.get("executionTrace", []),
+        "waitingSeconds": prog.get("waitingSeconds", 0.0),
+        "integrityResult": prog.get("integrityAudit"),
+        "finalSummary": prog.get("finalSummary"),
     }
 
 
 @router.post("/scans/{scan_id}/cancel")
 async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
+    from app.orchestration.task_manager import scan_task_manager
     scan = await db.get(Scan, scan_id)
     if scan is None:
         raise error("scan_not_found", "Scan not found", 404)
-    if scan.status != "running":
+    if scan.status not in {"running", "waiting_for_approval"}:
         raise error("scan_not_running", "Scan is not running", 409)
     scan.status = "cancelled"
     scan.updated_at = datetime.utcnow()
@@ -626,6 +675,7 @@ async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
         "agents": scan.progress.get("agents", []),
     }
     await db.commit()
+    scan_task_manager.cancel_scan(scan.id)
     await dashboard_hub.broadcast_dashboard({
         "type": "scan.updated",
         "timestamp": scan.updated_at.isoformat() + "Z",
@@ -639,3 +689,31 @@ async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
         },
     })
     return {"scan_id": scan.id, "status": "cancelled"}
+
+
+# --- Continuous 24/7 Five-Agent Live Loop controls ---
+
+@router.post("/loop/start")
+async def start_live_loop(payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.orchestration.loop import loop_manager
+    server_id = str(payload.get("server_id") or "")
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    return loop_manager.start_loop(server_id)
+
+
+@router.post("/loop/pause")
+async def pause_live_loop(payload: dict, db: AsyncSession = Depends(get_db)):
+    from app.orchestration.loop import loop_manager
+    server_id = str(payload.get("server_id") or "")
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise error("server_not_found", "Server not found", 404)
+    return loop_manager.pause_loop(server_id)
+
+
+@router.get("/loop/status")
+async def get_live_loop_status(server_id: str):
+    from app.orchestration.loop import loop_manager
+    return loop_manager.get_loop_status(server_id)

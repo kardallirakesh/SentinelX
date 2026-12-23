@@ -1,22 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, ChevronDown, ChevronRight, Circle, Radar, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, Radar, XCircle } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { ApiHttpError, ApiUnavailableError, apiRequest } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { Button, EmptyState, Panel, SeverityBadge } from '../components/common';
+import { Button, EmptyState, Panel } from '../components/common';
 import { useDashboardSocket } from '../hooks/useDashboardSocket';
 import type {
-  AgentRun,
-  Incident,
   ResponseAction,
   ScanAgentName,
   ScanAgentProgress,
   ScanProgress,
+  SecurityEvent,
   Server,
 } from '../types/contracts';
 
 const SCAN_AGENT_ORDER: ScanAgentName[] = [
+  'monitor',
   'detection',
   'investigation',
   'response',
@@ -29,28 +29,34 @@ const AGENT_META: Record<ScanAgentName, {
   color: string;
   description: string;
 }> = {
+  monitor: {
+    name: 'Monitor Agent',
+    role: 'The Watchtower',
+    color: '#60A5FA',
+    description: 'Watches Network (tshark) and System logs lanes, collector health, and sequence gaps.',
+  },
   detection: {
     name: 'Detection Agent',
     role: 'The Lookout',
-    color: '#C4B5FD',
+    color: '#22D3EE',
     description: "Checks the selected server's logs, processes, metrics and audit events.",
   },
   investigation: {
     name: 'Investigation Agent',
     role: 'The Detective',
-    color: '#2DD4BF',
+    color: '#A78BFA',
     description: 'Summarizes evidence and reports severity and confidence.',
   },
   response: {
     name: 'Response Agent',
     role: 'The Bouncer',
-    color: '#FBB064',
+    color: '#FB923C',
     description: 'Proposes an allowlisted defensive action.',
   },
   verification: {
     name: 'Verification Agent',
     role: 'The Proof Checker',
-    color: '#F44E5E',
+    color: '#34D399',
     description: 'Compares the expected state with observed firewall state.',
   },
 };
@@ -109,18 +115,71 @@ function ScanAgentCard({
   ).toLowerCase();
   const verificationLabel = verificationStatus === 'failed'
     ? 'Failed'
-    : verificationStatus === 'unknown'
-      ? 'Unknown'
-      : verificationStatus === 'verified'
-        ? 'Verified'
-        : agent.state === 'failed'
-          ? 'Failed'
-          : 'Unknown';
+    : verificationStatus === 'not_applicable'
+      ? 'Not Applicable'
+      : verificationStatus === 'partially_verified'
+        ? 'Partially Verified'
+        : verificationStatus === 'insufficient_telemetry'
+          ? 'Insufficient Telemetry'
+          : verificationStatus === 'verified'
+            ? 'Verified'
+            : verificationStatus === 'unknown'
+              ? 'Unknown'
+              : agent.state === 'failed'
+                ? 'Failed'
+                : 'Unknown';
+  const integrityRecord = payloadRecord(verificationRecord?.integrity_audit);
+  const integrityStatus = typeof integrityRecord?.status === 'string'
+    ? integrityRecord.status
+    : null;
+  const adviceVerRecord = payloadRecord(verificationRecord?.response_advice_verification);
+  const adviceVerStatus = typeof adviceVerRecord?.status === 'string'
+    ? adviceVerRecord.status
+    : null;
+  const finalReportRecord = payloadRecord(verificationRecord?.final_report);
+  const finalReportMd = typeof finalReportRecord?.markdown === 'string'
+    ? finalReportRecord.markdown
+    : null;
+  const resultRecord = payloadRecord(agent.result);
+  const suggestedScript = agent.name === 'investigation' && typeof resultRecord?.suggested_bash_script === 'string' && resultRecord.suggested_bash_script.trim()
+    ? resultRecord.suggested_bash_script
+    : null;
+  const aiSuggestions = agent.name === 'response' ? payloadRecord(resultRecord?.ai_suggestions) : null;
+  const compactSummary = (() => {
+    if (!resultRecord) return null;
+    if (agent.name === 'monitor') {
+      const counts = payloadRecord(resultRecord.event_counts_by_type);
+      const total = counts ? Object.values(counts).reduce<number>((sum, v) => sum + (typeof v === 'number' ? v : 0), 0) : null;
+      return total !== null
+        ? `${total} events${resultRecord.monitoring_degraded ? ' · degraded' : ''}`
+        : null;
+    }
+    if (agent.name === 'detection') {
+      const findings = Array.isArray(resultRecord.findings) ? resultRecord.findings.length : (typeof resultRecord.rule_id === 'string' ? 1 : 0);
+      const sev = typeof resultRecord.severity === 'string' ? resultRecord.severity : 'info';
+      const ruleTag = typeof resultRecord.rule_id === 'string' ? `${resultRecord.rule_id} · ` : '';
+      return `${ruleTag}${findings} finding(s) · ${sev}`;
+    }
+    if (agent.name === 'investigation') {
+      const summary = typeof resultRecord.summary === 'string' ? resultRecord.summary : null;
+      return summary;
+    }
+    if (agent.name === 'response') {
+      const dec = typeof resultRecord.decision === 'string' ? resultRecord.decision : typeof resultRecord.selected_action === 'string' ? resultRecord.selected_action : null;
+      const reason = typeof resultRecord.reason === 'string' ? resultRecord.reason : null;
+      const advTag = aiSuggestions?.status === 'completed' ? ' · Groq guidance ready' : '';
+      return dec ? `${dec.replaceAll('_', ' ')}${advTag}${reason ? ` — ${reason}` : ''}` : reason;
+    }
+    if (agent.name === 'verification') {
+      return `Action: ${verificationLabel}${adviceVerStatus && adviceVerStatus !== 'NOT_APPLICABLE' ? ` · Advice: ${adviceVerStatus}` : ''}${integrityStatus ? ` · Integrity: ${integrityStatus}` : ''}`;
+    }
+    return null;
+  })();
   const resultText = typeof agent.result === 'string'
     ? agent.result
     : agent.result == null
       ? null
-      : JSON.stringify(agent.result);
+      : JSON.stringify(agent.result, null, 2);
 
   return (
     <section
@@ -168,11 +227,14 @@ function ScanAgentCard({
         {isRunning && agent.currentStep && (
           <p className="mt-2 truncate font-mono text-[11px] text-[#8E8E9E]">{agent.currentStep}</p>
         )}
-        {isCompleted && resultText && (
-          <p className="mt-2 line-clamp-2 text-xs text-[#F4F4F6]">{resultText}</p>
+        {isCompleted && (compactSummary || resultText) && (
+          <p className="mt-2 line-clamp-2 text-xs text-[#F4F4F6]">{compactSummary ?? resultText}</p>
+        )}
+        {agent.state === 'failed' && agent.error && (
+          <p className="mt-2 line-clamp-2 text-xs text-[#F44E5E]">{agent.error}</p>
         )}
         {agent.state === 'skipped' && (
-          <p className="mt-2 text-xs text-[#8E8E9E]">Skipped</p>
+          <p className="mt-2 text-xs text-[#8E8E9E]">{agent.currentStep || 'Skipped'}</p>
         )}
       </button>
 
@@ -190,31 +252,132 @@ function ScanAgentCard({
       )}
 
       {expanded && canExpand && (
-        <div className="border-t border-[#1F1F2B] p-4">
+        <div className="space-y-3 border-t border-[#1F1F2B] p-4 text-xs">
           {agent.error ? (
             <p className="text-sm text-[#F44E5E]">{agent.error}</p>
           ) : agent.result == null ? (
             <p className="text-sm text-[#8E8E9E]">No result details reported.</p>
           ) : (
-            <pre className="netops-scrollbar max-h-64 overflow-auto whitespace-pre-wrap font-mono text-xs text-[#9E9EAE]">
-              {resultText}
-            </pre>
+            <>
+              {suggestedScript && (
+                <div>
+                  <p className="mb-1 font-medium text-[#C4B5FD]">Suggested bash script (review only — never auto-executed)</p>
+                  <pre className="netops-scrollbar max-h-48 overflow-auto whitespace-pre rounded-[8px] border border-[#22222E] bg-[#0B0B10] p-2.5 font-mono text-[11px] text-[#E4E4EC]">
+                    {suggestedScript}
+                  </pre>
+                </div>
+              )}
+              {aiSuggestions && aiSuggestions.status === 'completed' && (
+                <div className="space-y-2 rounded-[8px] border border-[#22222E] bg-[#0B0B10] p-2.5">
+                  <p className="font-medium text-[#FBB064]">AI Response Suggestions (Groq · advisory only)</p>
+                  {typeof aiSuggestions.attack_summary === 'string' && aiSuggestions.attack_summary && (
+                    <p className="text-[#E4E4EC]">{aiSuggestions.attack_summary}</p>
+                  )}
+                  {Array.isArray(aiSuggestions.next_steps) && aiSuggestions.next_steps.length > 0 && (
+                    <div>
+                      <p className="text-[#8E8E9E]">Next steps:</p>
+                      <ul className="ml-4 list-disc space-y-0.5 text-[#D8D8E4]">
+                        {aiSuggestions.next_steps.map((s, idx) => <li key={idx}>{String(s)}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {Array.isArray(aiSuggestions.how_to_tackle) && aiSuggestions.how_to_tackle.length > 0 && (
+                    <div>
+                      <p className="text-[#8E8E9E]">How to tackle it:</p>
+                      <ul className="ml-4 list-disc space-y-0.5 text-[#D8D8E4]">
+                        {aiSuggestions.how_to_tackle.map((s, idx) => <li key={idx}>{String(s)}</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {typeof aiSuggestions.script_review === 'string' && aiSuggestions.script_review && (
+                    <p className="text-[#9E9EAE]"><span className="text-[#8E8E9E]">Script review: </span>{aiSuggestions.script_review}</p>
+                  )}
+                  {Array.isArray(aiSuggestions.warnings) && aiSuggestions.warnings.length > 0 && (
+                    <p className="text-[#FBB064]">Warning: {aiSuggestions.warnings.map(String).join(' · ')}</p>
+                  )}
+                  {Array.isArray(aiSuggestions.rollback_steps) && aiSuggestions.rollback_steps.length > 0 && (
+                    <p className="text-[#93C5FD]">Rollback: {aiSuggestions.rollback_steps.map(String).join(' · ')}</p>
+                  )}
+                </div>
+              )}
+              {agent.name === 'verification' && Array.isArray(adviceVerRecord?.checks) && adviceVerRecord.checks.length > 0 && (
+                <div className="space-y-1 rounded-[8px] border border-[#22222E] bg-[#0B0B10] p-2.5">
+                  <p className="font-medium text-[#4ADE80]">AI Response Verification ({adviceVerStatus})</p>
+                  {adviceVerRecord.checks.map((chk, idx) => {
+                    const c = payloadRecord(chk);
+                    const st = String(c?.status ?? '');
+                    return (
+                      <p key={idx} className="text-[11px] text-[#D8D8E4]">
+                        <span className={st === 'PASS' ? 'text-[#4ADE80]' : st === 'FAIL' ? 'text-[#F44E5E]' : 'text-[#FBB064]'}>[{st}]</span>{' '}
+                        {String(c?.check_id ?? '')} {String(c?.title ?? '')}: <span className="text-[#8E8E9E]">{String(c?.detail ?? '')}</span>
+                      </p>
+                    );
+                  })}
+                </div>
+              )}
+              {finalReportMd && (
+                <div>
+                  <p className="mb-1 font-medium text-[#4ADE80]">Final Report</p>
+                  <pre className="netops-scrollbar max-h-56 overflow-auto whitespace-pre-wrap rounded-[8px] border border-[#22222E] bg-[#0B0B10] p-2.5 font-mono text-[11px] text-[#D8D8E4]">
+                    {finalReportMd}
+                  </pre>
+                </div>
+              )}
+              <details>
+                <summary className="cursor-pointer text-[11px] text-[#8E8E9E] hover:text-white">Raw JSON</summary>
+                <pre className="netops-scrollbar mt-1.5 max-h-56 overflow-auto whitespace-pre-wrap font-mono text-[11px] text-[#9E9EAE]">
+                  {resultText}
+                </pre>
+              </details>
+            </>
           )}
         </div>
       )}
 
       {agent.name === 'verification' && (agent.state === 'completed' || agent.state === 'failed') && (
-        <div className="border-t border-[#1F1F2B] px-4 py-3 text-xs">
-          <span className="text-[#8E8E9E]">Verification: </span>
-          <span className={
-            verificationLabel === 'Verified'
-              ? 'text-[#4ADE80]'
-              : verificationLabel === 'Failed'
-                ? 'text-[#F44E5E]'
-                : 'text-[#FBB064]'
-          }>
-            {verificationLabel}
-          </span>
+        <div className="space-y-1 border-t border-[#1F1F2B] px-4 py-3 text-xs">
+          <div>
+            <span className="text-[#8E8E9E]">Outcome: </span>
+            <span className={
+              verificationLabel === 'Verified'
+                ? 'text-[#4ADE80]'
+                : verificationLabel === 'Not Applicable'
+                  ? 'text-[#93C5FD]'
+                  : verificationLabel === 'Failed'
+                    ? 'text-[#F44E5E]'
+                    : 'text-[#FBB064]'
+            }>
+              {verificationLabel}
+            </span>
+          </div>
+          {adviceVerStatus && adviceVerStatus !== 'NOT_APPLICABLE' && (
+            <div>
+              <span className="text-[#8E8E9E]">AI Advice: </span>
+              <span className={
+                adviceVerStatus === 'VERIFIED'
+                  ? 'text-[#4ADE80]'
+                  : adviceVerStatus === 'FAILED'
+                    ? 'text-[#F44E5E]'
+                    : 'text-[#FBB064]'
+              }>
+                {adviceVerStatus}
+              </span>
+            </div>
+          )}
+          {integrityStatus && (
+            <div>
+              <span className="text-[#8E8E9E]">Integrity: </span>
+              <span className={
+                integrityStatus === 'HEALTHY'
+                  ? 'text-[#4ADE80]'
+                  : integrityStatus === 'INTERRUPTED'
+                    ? 'text-[#F44E5E]'
+                    : 'text-[#FBB064]'
+              }>
+                {integrityStatus}
+              </span>
+            </div>
+          )}
         </div>
       )}
     </section>
@@ -225,16 +388,15 @@ export function AgentsPage() {
   const { accessToken } = useAuth();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
-  const [selectedIncident, setSelectedIncident] = useState(searchParams.get('incident') ?? '');
+  const selectedIncident = searchParams.get('incident') ?? '';
   const [history, setHistory] = useState(false);
-  const [expanded, setExpanded] = useState(false);
   const [confirmAction, setConfirmAction] = useState<ResponseAction | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [osChoice, setOsChoice] = useState('All');
   const [selectedServerId, setSelectedServerId] = useState('');
-  const [windowMinutes, setWindowMinutes] = useState<5 | 15 | 60>(15);
+  const [windowMinutes, setWindowMinutes] = useState<0 | 5 | 15 | 60>(0);
   const [scanId, setScanId] = useState<string | null>(null);
   const [scanRunning, setScanRunning] = useState(false);
   const [scanEnded, setScanEnded] = useState(false);
@@ -242,6 +404,7 @@ export function AgentsPage() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [expandedScanAgents, setExpandedScanAgents] = useState<Set<ScanAgentName>>(new Set());
   const [responseAction, setResponseAction] = useState<ResponseAction | null>(null);
+  const [loopBusy, setLoopBusy] = useState(false);
   const pendingSocketUpdates = useRef<unknown[]>([]);
   const socketUpdateTimer = useRef<number | null>(null);
   const { status: socketStatus, lastPayload } = useDashboardSocket(accessToken);
@@ -251,14 +414,6 @@ export function AgentsPage() {
     [],
   );
 
-  const incidentsQuery = useQuery({
-    queryKey: ['incidents', accessToken],
-    queryFn: () => apiRequest<{ items: Incident[] }>('/incidents?page=1&pageSize=100', accessToken),
-  });
-  const runsQuery = useQuery({
-    queryKey: ['agent-runs', accessToken, selectedIncident],
-    queryFn: () => apiRequest<{ items: AgentRun[] }>(`/agents/runs${selectedIncident ? `?incidentId=${encodeURIComponent(selectedIncident)}` : ''}`, accessToken),
-  });
   const actionsQuery = useQuery({
     queryKey: ['response-actions', accessToken, selectedIncident],
     queryFn: () => apiRequest<{ items: ResponseAction[] }>(`/response-actions${selectedIncident ? `?incidentId=${encodeURIComponent(selectedIncident)}` : ''}`, accessToken),
@@ -266,7 +421,57 @@ export function AgentsPage() {
   const serversQuery = useQuery({
     queryKey: ['servers', accessToken],
     queryFn: () => apiRequest<Server[]>('/servers', accessToken),
-    refetchInterval: 5000,
+    refetchInterval: 2000,
+  });
+  const loopStatusQuery = useQuery({
+    queryKey: ['loop-status', accessToken, selectedServerId],
+    queryFn: () => apiRequest<{
+      server_id: string;
+      enabled: boolean;
+      running: boolean;
+      cycle_count: number;
+      empty_cycle_count: number;
+      tick_interval_seconds: number;
+      last_stage?: string | null;
+      last_error?: string | null;
+      active_incident_tasks?: number;
+      live?: {
+        cycle_count?: number;
+        strictly_new_events?: number;
+        dispatched_incident_ids?: string[];
+        tick_at_utc?: string;
+      };
+      latest_pipeline?: {
+        incident_id?: string;
+        rule_id?: string;
+        severity?: string;
+        risk_score?: number;
+        status?: string;
+        updated_at_utc?: string;
+        agents?: Array<{
+          name: string;
+          state: string;
+          current_step?: string;
+          started_at?: string;
+          ended_at?: string;
+          result?: unknown;
+          error?: string;
+          response_action_id?: string;
+        }>;
+        final_report?: Record<string, unknown> | null;
+      } | null;
+    }>(`/loop/status?server_id=${encodeURIComponent(selectedServerId)}`, accessToken),
+    enabled: Boolean(selectedServerId) && !history,
+    refetchInterval: 2000,
+  });
+  const liveEventsQuery = useQuery({
+    queryKey: ['live-events', accessToken, selectedServerId],
+    queryFn: () => apiRequest<{ items: SecurityEvent[]; total: number }>(
+      `/events?page=1&pageSize=25${selectedServerId ? `&serverId=${encodeURIComponent(selectedServerId)}` : ''}`,
+      accessToken,
+    ),
+    refetchInterval: 1000,
+    enabled: !history,
   });
   const aiTestQuery = useQuery({
     queryKey: ['ai-provider-test'],
@@ -289,12 +494,8 @@ export function AgentsPage() {
       ? aiTestQuery.data.model
       : 'configured model';
 
-  const incidents = incidentsQuery.data?.items ?? [];
-  const activeIncident = incidents.find((incident) => incident.id === selectedIncident);
-  const runs = runsQuery.data?.items ?? [];
   const actions = actionsQuery.data?.items ?? [];
   const servers = serversQuery.data ?? [];
-  const run = runs[0];
 
   const osNames = useMemo(
     () => Array.from(new Set(
@@ -474,7 +675,7 @@ export function AgentsPage() {
           nestedPayload.threatDetected === false;
         if (noThreatDetected) {
           for (let index = 0; index < agents.length; index += 1) {
-            if (index > 0 && agents[index].state === 'waiting') {
+            if (agents[index].name !== 'monitor' && agents[index].name !== 'detection' && agents[index].state === 'waiting') {
               agents[index] = { ...agents[index], state: 'skipped' };
             }
           }
@@ -563,8 +764,10 @@ export function AgentsPage() {
       };
 
       if (nestedPayload.no_threat_detected === true || nestedPayload.noThreatDetected === true) {
-        for (let index = 1; index < agents.length; index += 1) {
-          if (agents[index].state === 'waiting') agents[index] = { ...agents[index], state: 'skipped' };
+        for (let index = 0; index < agents.length; index += 1) {
+          if (agents[index].name !== 'monitor' && agents[index].name !== 'detection' && agents[index].state === 'waiting') {
+            agents[index] = { ...agents[index], state: 'skipped' };
+          }
         }
         setScanRunning(false);
         setScanEnded(true);
@@ -595,6 +798,27 @@ export function AgentsPage() {
     if (payload?.type === 'server.status') {
       void queryClient.invalidateQueries({ queryKey: ['servers'] });
       void queryClient.refetchQueries({ queryKey: ['servers'] });
+    }
+    if (payload?.type === 'event.new') {
+      void queryClient.invalidateQueries({ queryKey: ['live-events'] });
+    }
+    if (
+      payload?.type === 'loop.tick' ||
+      payload?.type === 'agent.stage' ||
+      payload?.type === 'report.ready'
+    ) {
+      void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
+    }
+    if (payload?.type === 'approval.pending') {
+      void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
+      void queryClient.invalidateQueries({ queryKey: ['response-actions'] });
+      const data = payloadRecord(payload.data);
+      const actId = typeof data?.action_id === 'string' ? data.action_id : null;
+      if (actId) {
+        void apiRequest<ResponseAction>(`/response-actions/${encodeURIComponent(actId)}`, accessToken)
+          .then(setResponseAction)
+          .catch(() => undefined);
+      }
     }
     pendingSocketUpdates.current.push(lastPayload);
     if (socketUpdateTimer.current !== null) return;
@@ -675,21 +899,34 @@ export function AgentsPage() {
     } catch (error) {
       setScanRunning(false);
       if (error instanceof ApiHttpError && error.status === 409) {
-        try {
-          const savedScan = await apiRequest<ScanProgress>(
-            `/scans/${encodeURIComponent(scanId)}`,
-            accessToken,
-          );
-          setScanProgress(savedScan);
-          setScanRunning(savedScan.status === 'running');
-          setScanEnded(savedScan.status !== 'running');
-          if (savedScan.status !== 'running') {
+        // A 409 can mean another scan is already active. Recover its ID from
+        // React state first, then from localStorage after a page refresh.
+        const existingScanId =
+          scanId ?? window.localStorage.getItem('sentinelx:active-scan-id');
+
+        if (existingScanId) {
+          try {
+            const savedScan = await apiRequest<ScanProgress>(
+              `/scans/${encodeURIComponent(existingScanId)}`,
+              accessToken,
+            );
+
+            setScanId(existingScanId);
+            setScanProgress(savedScan);
+            setScanRunning(savedScan.status === 'running');
+            setScanEnded(savedScan.status !== 'running');
+
+            if (savedScan.status === 'running') {
+              setScanNotice('An existing scan is already running. Progress restored.');
+              return;
+            }
+
             setScanNotice(`Scan ended with status: ${savedScan.status}.`);
             window.localStorage.removeItem('sentinelx:active-scan-id');
             return;
+          } catch {
+            // Preserve the normal 409 message if the saved scan cannot be fetched.
           }
-        } catch {
-          // The scan is already no longer running, so continue with the normal 409 notice.
         }
       }
       if (error instanceof ApiHttpError && error.status === 409) {
@@ -732,10 +969,23 @@ export function AgentsPage() {
     }
   };
 
-  const replay = () => {
-    if (!run?.replayable) return;
-    setExpanded(true);
-    setNotice('Replay started. Advancing only through recorded outputs.');
+  const toggleLoop = async () => {
+    if (!selectedServer || loopBusy) return;
+    setLoopBusy(true);
+    setNotice(null);
+    const isRunning = Boolean(loopStatusQuery.data?.running || loopStatusQuery.data?.enabled);
+    try {
+      await apiRequest(
+        isRunning ? '/loop/pause' : '/loop/start',
+        accessToken,
+        { method: 'POST', body: JSON.stringify({ server_id: selectedServer.id }) },
+      );
+      await loopStatusQuery.refetch();
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not update 24/7 watch loop.');
+    } finally {
+      setLoopBusy(false);
+    }
   };
 
   const submitAction = async (decision: 'approve' | 'reject') => {
@@ -768,8 +1018,6 @@ export function AgentsPage() {
       setSubmitting(false);
     }
   };
-
-  const pipeline = useMemo(() => run?.stages ?? [], [run]);
 
   return (
     <div className="space-y-4">
@@ -815,12 +1063,13 @@ export function AgentsPage() {
             </label>
 
             <label className="text-[11.5px] text-[#8E8E9E]">
-              Time Window
+              Scan Scope
               <select
                 value={windowMinutes}
-                onChange={(event) => setWindowMinutes(Number(event.target.value) as 5 | 15 | 60)}
+                onChange={(event) => setWindowMinutes(Number(event.target.value) as 0 | 5 | 15 | 60)}
                 className="netops-input mt-1.5 h-10 w-full rounded-[8px] px-3 text-[13px]"
               >
+                <option value={0}>Live (no timer)</option>
                 <option value={5}>5m</option>
                 <option value={15}>15m</option>
                 <option value={60}>1h</option>
@@ -852,21 +1101,58 @@ export function AgentsPage() {
           </div>
 
           {selectedServer && (
-            <div className="mt-3 flex items-center gap-2 text-xs text-[#8E8E9E]">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  selectedServer.status === 'online'
-                    ? 'bg-[#4ADE80]'
-                    : selectedServer.status === 'stale'
-                      ? 'bg-[#FBB064]'
-                      : 'bg-[#7A7A8C]'
-                }`}
-              />
-              <span className="capitalize">{selectedServer.status}</span>
-              <span className="font-mono text-[#E4E4EC]">{selectedServer.hostname}</span>
-              {selectedServer.ipAddresses.length > 0 && (
-                <span className="font-mono">{selectedServer.ipAddresses.join(', ')}</span>
-              )}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8E8E9E]">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    selectedServer.status === 'online'
+                      ? 'bg-[#4ADE80]'
+                      : selectedServer.status === 'stale'
+                        ? 'bg-[#FBB064]'
+                        : 'bg-[#7A7A8C]'
+                  }`}
+                />
+                <span className="capitalize">{selectedServer.status}</span>
+                <span className="font-mono text-[#E4E4EC]">{selectedServer.hostname}</span>
+                {selectedServer.ipAddresses.length > 0 && (
+                  <span className="font-mono">{selectedServer.ipAddresses.join(', ')}</span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5 rounded-[8px] border border-[#22222E] bg-[#16161F] px-3 py-1.5">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    loopStatusQuery.data?.running ? 'animate-pulse bg-[#4ADE80]' : 'bg-[#7A7A8C]'
+                  }`}
+                />
+                <span className="text-[#E4E4EC]">
+                  {loopStatusQuery.data?.running
+                    ? `24/7 Watch: Active (every ${loopStatusQuery.data.tick_interval_seconds}s)`
+                    : '24/7 Watch: Paused'}
+                </span>
+                {loopStatusQuery.data && (
+                  <span className="font-mono text-[11px] text-[#9E9EAE]">
+                    cycle #{loopStatusQuery.data.live?.cycle_count ?? loopStatusQuery.data.cycle_count ?? 0}
+                    {typeof loopStatusQuery.data.live?.strictly_new_events === 'number'
+                      ? ` · new ${loopStatusQuery.data.live.strictly_new_events}`
+                      : ''}
+                    {(loopStatusQuery.data.active_incident_tasks ?? 0) > 0
+                      ? ` · investigating ${loopStatusQuery.data.active_incident_tasks}`
+                      : ''}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={loopBusy}
+                  onClick={() => void toggleLoop()}
+                  className={`rounded-[6px] px-2.5 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                    loopStatusQuery.data?.running
+                      ? 'border border-[#3A282D] bg-[#24161A] text-[#F44E5E] hover:bg-[#2F1B20]'
+                      : 'border border-[#1E4731] bg-[#13291E] text-[#4ADE80] hover:bg-[#193828]'
+                  }`}
+                >
+                  {loopStatusQuery.data?.running ? 'Pause 24/7' : 'Start 24/7'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -875,6 +1161,30 @@ export function AgentsPage() {
               Start Scan is unavailable until the SentinelX agent on this server sends a recent heartbeat.
             </p>
           )}
+
+          {(() => {
+            const monResult = payloadRecord(
+              scanProgress?.agents.find((agent) => agent.name === 'monitor')?.result,
+            );
+            const detResult = payloadRecord(
+              scanProgress?.agents.find((agent) => agent.name === 'detection')?.result,
+            );
+            const win =
+              payloadRecord(monResult?.window) ??
+              payloadRecord(payloadRecord(detResult?.monitor)?.window);
+            const startRaw = typeof win?.start_utc === 'string' ? win.start_utc : null;
+            const endRaw = typeof win?.end_utc === 'string' ? win.end_utc : null;
+            const mins = typeof win?.minutes === 'number' ? win.minutes : scanProgress?.windowMinutes;
+            if (!startRaw || !endRaw) return null;
+            const startText = new Date(startRaw).toLocaleString();
+            const endText = new Date(endRaw).toLocaleString();
+            const label = mins === 0 ? 'Scan scope (Live · no timer)' : `Scan window (${mins}m)`;
+            return (
+              <p className="mt-3 font-mono text-xs text-[#9E9EAE]" role="status">
+                {label}: <span className="text-[#E4E4EC]">{startText}</span> → <span className="text-[#E4E4EC]">{endText}</span>
+              </p>
+            );
+          })()}
 
           {scanNotice && (
             <p role="status" className="mt-3 text-sm text-[#FBB064]">{scanNotice}</p>
@@ -895,18 +1205,44 @@ export function AgentsPage() {
         </section>
       )}
 
-      {!history && (
+      {!history && (() => {
+        const latestLoop = loopStatusQuery.data?.latest_pipeline ?? null;
+        const scanTs = scanProgress?.updatedAtUtc ? new Date(scanProgress.updatedAtUtc).getTime() : 0;
+        const loopTs = latestLoop?.updated_at_utc ? new Date(latestLoop.updated_at_utc).getTime() : 0;
+        const useLoop = Boolean(latestLoop && !scanRunning && loopTs > scanTs);
+        const loopAgentsMapped: ScanAgentProgress[] = (latestLoop?.agents ?? []).map((a) => ({
+          name: a.name as ScanAgentName,
+          state: (['waiting', 'running', 'needs_approval', 'completed', 'skipped', 'failed'].includes(a.state) ? a.state : 'waiting') as ScanAgentProgress['state'],
+          currentStep: a.current_step,
+          startedAtUtc: a.started_at,
+          endedAtUtc: a.ended_at,
+          result: a.result,
+          error: a.error,
+          responseActionId: a.response_action_id,
+        }));
+        const displayedAgents = useLoop ? loopAgentsMapped : (scanProgress?.agents ?? []);
+        return (
         <>
-          {scanProgress?.noThreatDetected && (
+          {useLoop && latestLoop ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#2A2A3A] bg-[#16161F] px-4 py-2.5 text-xs text-[#E4E4EC]" role="status">
+              <span>
+                <span className="font-medium text-[#C4B5FD]">Live 24/7 Run:</span>{' '}
+                {latestLoop.rule_id ?? 'Finding'} ({latestLoop.severity ?? 'unknown'} · risk {latestLoop.risk_score ?? 0})
+              </span>
+              <span className="font-mono text-[11px] text-[#9E9EAE]">
+                {latestLoop.updated_at_utc ? new Date(latestLoop.updated_at_utc).toLocaleTimeString() : ''}
+              </span>
+            </div>
+          ) : scanProgress?.noThreatDetected ? (
             <div className="rounded-[12px] border border-[#1E4731] bg-[#13291E] px-4 py-3 text-sm text-[#4ADE80]" role="status">
               No threats detected
             </div>
-          )}
+          ) : null}
 
-          <section aria-label="Four-agent scan pipeline">
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+          <section aria-label="Five-agent scan pipeline">
+            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
               {SCAN_AGENT_ORDER.map((name, index) => {
-                const agent = scanProgress?.agents.find((item) => item.name === name) ?? {
+                const agent = displayedAgents.find((item) => item.name === name) ?? {
                   name,
                   state: 'waiting' as const,
                 };
@@ -936,10 +1272,42 @@ export function AgentsPage() {
               })}
             </div>
           </section>
-        </>
-      )}
 
-      {history ? (
+          <Panel title={`Live event logs (every sec · ${liveEventsQuery.data?.total ?? 0} total)`}>
+            {liveEventsQuery.data?.items?.length ? (
+              <div className="netops-scrollbar max-h-60 overflow-auto">
+                <table className="w-full text-left text-[12px]">
+                  <thead className="sticky top-0 border-b border-[#22222E] bg-[#121218] text-[11px] uppercase tracking-[0.04em] text-[#7E7E90]">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Time</th>
+                      <th className="py-2 pr-3 font-medium">Type</th>
+                      <th className="py-2 pr-3 font-medium">Source IP</th>
+                      <th className="py-2 pr-3 font-medium">User</th>
+                      <th className="py-2 font-medium">Details</th>
+                    </tr>
+                  </thead>
+                  <tbody className="font-mono text-[#D8D8E4]">
+                    {liveEventsQuery.data.items.map((ev) => (
+                      <tr key={ev.id} className="border-b border-[#1D1D28] hover:bg-[#171721]">
+                        <td className="whitespace-nowrap py-1.5 pr-3 text-[#9E9EAE]">{new Date(ev.timestampUtc).toLocaleTimeString()}</td>
+                        <td className={`whitespace-nowrap py-1.5 pr-3 ${ev.type.includes('ssh_auth_failure') || ev.type.includes('ssh_invalid_user') ? 'text-[#F44E5E]' : ev.type.includes('anomaly') ? 'text-[#FBB064]' : 'text-[#C4B5FD]'}`}>{ev.type}</td>
+                        <td className="whitespace-nowrap py-1.5 pr-3">{ev.sourceIp ?? '—'}</td>
+                        <td className="whitespace-nowrap py-1.5 pr-3">{ev.username ?? '—'}</td>
+                        <td className="max-w-xs truncate py-1.5 text-[#8E8E9E]">{ev.message}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <EmptyState title="No events yet" detail="Incoming agent events appear here every second as soon as they are collected." />
+            )}
+          </Panel>
+        </>
+        );
+      })()}
+
+      {history && (
         <Panel title="Response action history">
           {actions.length ? (
             <div className="netops-scrollbar overflow-x-auto">
@@ -950,82 +1318,6 @@ export function AgentsPage() {
             </div>
           ) : <EmptyState title="No action history" detail="The backend has not reported past response actions." />}
         </Panel>
-      ) : (
-        <div className="grid gap-4 lg:grid-cols-[290px_1fr]">
-          <aside className="space-y-2">
-            <Panel title="Incident queue">
-              {incidentsQuery.isLoading ? <EmptyState title="Loading incidents" detail="Waiting for the backend." /> :
-                incidents.length ? incidents.map((incident) => (
-                  <button key={incident.id} type="button" onClick={() => setSelectedIncident(incident.id)} className={`mb-2 w-full rounded-[10px] border p-3 text-left transition-colors ${selectedIncident === incident.id ? 'border-[#C4B5FD]/60 bg-[#C4B5FD]/10' : 'border-[#22222E] bg-[#16161F] hover:border-[#323244]'}`}>
-                    <div className="flex items-center justify-between gap-2"><SeverityBadge severity={incident.severity} /><span className="font-mono text-xs text-[#D8D8E4]">{incident.riskScore}</span></div>
-                    <p className="mt-2 font-medium text-white">{incident.title}</p>
-                    <p className="mt-1 text-xs text-[#8E8E9E]">{incident.serverHostname ?? incident.serverId} · {incident.sourceIp ?? 'Source unavailable'}</p>
-                    <p className="mt-1 text-xs text-[#7A7A8C]">{incident.status} · {incident.detectedAtUtc}</p>
-                  </button>
-                )) : <EmptyState title="No incidents" detail="No incident queue data is available." />}
-            </Panel>
-          </aside>
-
-          <section className="min-w-0 space-y-4">
-            {activeIncident && <div className="rounded-[12px] border border-[#22222E] bg-[#121218] p-4"><h2 className="font-medium text-white">{activeIncident.title}</h2><p className="mt-1 text-sm text-[#8E8E9E]">{activeIncident.ruleName ?? 'Detection rule not reported'}</p></div>}
-            <Panel title="Run pipeline">
-              {pipeline.length ? (
-                <div className="flex flex-wrap items-center gap-2">
-                  {pipeline.map((stage, index) => (
-                    <div key={stage.name} className="flex items-center gap-2">
-                      {index > 0 && <span className="h-px w-5 bg-[#2A2A38]" />}
-                      <span className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs ${stage.status === 'completed' ? 'border-[#1E4731] bg-[#13291E] text-[#4ADE80]' : stage.status === 'running' ? 'border-[#C4B5FD]/50 bg-[#C4B5FD]/10 text-[#C4B5FD]' : 'border-[#262634] bg-[#16161F] text-[#8E8E9E]'}`}>
-                        {stage.status === 'completed' ? <CheckCircle2 className="h-3 w-3" /> : stage.status === 'failed' ? <XCircle className="h-3 w-3" /> : <Circle className="h-3 w-3" />}
-                        {stage.name.replace('_', ' ')}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : <EmptyState title="No run stages" detail="Agent pipeline updates will appear when the backend reports a run." />}
-            </Panel>
-
-            {run ? (
-              <div className="space-y-3">
-                {([
-                  { name: 'Detection', role: 'The Lookout', color: '#C4B5FD', output: run.detection },
-                  { name: 'Investigation', role: 'The Detective', color: '#2DD4BF', output: run.investigation },
-                  { name: 'Response', role: 'The Bouncer', color: '#FBB064', output: run.response },
-                  { name: 'Verification', role: 'The Proof Checker', color: '#F44E5E', output: run.verification },
-                ] as const).map(({ name, role, color, output }) => (
-                  <section key={name} className="rounded-[12px] border border-[#22222E] bg-[#121218]">
-                    <button type="button" onClick={() => setExpanded((value) => !value)} className="flex w-full items-center justify-between px-4 py-3.5 text-left">
-                      <div className="flex items-center gap-3"><span className="h-2.5 w-2.5 rounded-full" style={{ background: String(color) }} /><div><p className="font-medium text-white">{name}</p><p className="text-xs text-[#8E8E9E]">{role}</p></div></div>
-                      {expanded ? <ChevronDown className="h-4 w-4 text-[#8E8E9E]" /> : <ChevronRight className="h-4 w-4 text-[#8E8E9E]" />}
-                    </button>
-                    {expanded && <div className="border-t border-[#1F1F2B] p-4 text-sm text-[#9E9EAE]">{output == null ? 'Not reported by the backend.' : <pre className="netops-scrollbar overflow-auto whitespace-pre-wrap font-mono text-xs">{typeof output === 'string' ? output : JSON.stringify(output, null, 2)}</pre>}</div>}
-                  </section>
-                ))}
-              </div>
-            ) : <EmptyState title="No agent run" detail="Select an incident after the backend reports an agent run." />}
-
-            {run?.replayable && <Button variant="primary" onClick={replay}>Replay Run</Button>}
-
-            {actions.map((action) => (
-              <Panel key={action.id} title="Pending response action">
-                <div className="grid gap-3 text-sm sm:grid-cols-2">
-                  <div><span className="text-xs text-[#7E7E90]">Target IP</span><p className="font-mono text-white">{action.sourceIp}</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Port</span><p className="font-mono text-white">{action.port ?? 'Not reported'}</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Duration</span><p className="text-[#E4E4EC]">{action.durationSeconds} seconds</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Proposed rule</span><p className="font-mono text-[#C4B5FD]">{action.proposedRule}</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Approval</span><p className="text-[#E4E4EC]">{action.approvalStatus}</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Execution</span><p className="text-[#E4E4EC]">{action.executionStatus}</p></div>
-                  <div><span className="text-xs text-[#7E7E90]">Verification</span><p className="text-[#E4E4EC]">{action.verificationStatus}</p></div>
-                </div>
-                {action.approvalStatus === 'pending' && (
-                  <div className="mt-4 flex gap-2">
-                    <Button variant="approve" onClick={() => setConfirmAction(action)}>Approve Action</Button>
-                    <Button variant="danger" onClick={() => setConfirmAction(action)}>Reject</Button>
-                  </div>
-                )}
-              </Panel>
-            ))}
-          </section>
-        </div>
       )}
 
       {confirmAction && (

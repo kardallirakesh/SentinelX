@@ -90,15 +90,17 @@ def validate_response_target(source_ip: str | None, server_ips: Sequence[str], i
         return False, True, "Target IP is not a valid IP address"
     if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local:
         return True, False, "Loopback, unspecified, multicast, or link-local addresses are protected"
-    protected = set(cfg.protected_ips) | set(cfg.gateway_ips) | {cfg.windows_host_ip} | set(server_ips)
+    protected = {p for p in (set(cfg.protected_ips) | set(cfg.gateway_ips) | set(server_ips) | ({cfg.windows_host_ip} if cfg.windows_host_ip else set())) if p}
     if source_ip in protected:
         return True, False, f"Target IP {source_ip} is protected (host/gateway/server)"
     ok, err = valid_block_target(source_ip, protected)
     if not ok:
         return True, False, err
-    if incident_event_ips and source_ip not in set(incident_event_ips):
+    if incident_event_ips is not None and len(incident_event_ips) > 0 and source_ip not in set(incident_event_ips):
         return False, True, f"Target IP {source_ip} was not observed in this incident's events"
-    if cfg.lab_allowlist_ips and source_ip not in cfg.lab_allowlist_ips:
+    if not cfg.lab_allowlist_ips:
+        return False, True, "LAB_ALLOWLIST_IPS is empty; configure allowed lab attacker IP(s) before proposing any block"
+    if source_ip not in cfg.lab_allowlist_ips:
         return False, True, f"Target IP {source_ip} is not in configured LAB_ALLOWLIST_IPS"
     return True, True, None
 

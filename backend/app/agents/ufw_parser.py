@@ -28,20 +28,50 @@ _RULE_LINE_RE = re.compile(
 )
 
 
-def manual_removal_command(target_ip: str | None, port: int = 22, protocol: str = "tcp") -> dict[str, Any]:
+def manual_removal_command(
+    target_ip: str | None,
+    port: int = 22,
+    protocol: str = "tcp",
+    *,
+    auto_removal_supported: bool = False,
+) -> dict[str, Any]:
+    note = (
+        "Automatic expiry removal is enabled on the host agent; manual fallback commands are listed below."
+        if auto_removal_supported
+        else MANUAL_REMOVAL_NOTE
+    )
     if not target_ip:
         return {
-            "auto_removal_supported": False,
-            "note": MANUAL_REMOVAL_NOTE,
+            "auto_removal_supported": bool(auto_removal_supported),
+            "note": note,
             "command": None,
             "fallback_steps": ["sudo ufw status numbered", "sudo ufw delete <rule_number>"],
         }
     return {
-        "auto_removal_supported": False,
-        "note": MANUAL_REMOVAL_NOTE,
+        "auto_removal_supported": bool(auto_removal_supported),
+        "note": note,
         "command": f"sudo ufw delete deny from {target_ip} to any port {port} proto {protocol}",
         "helper_command": f"sudo /usr/local/sbin/sentinelx_helper unblock {target_ip}",
         "fallback_steps": ["sudo ufw status numbered", f"sudo ufw delete <rule_number_for_{target_ip}>"],
+    }
+
+
+def parse_ufw_rule_absent(
+    ufw_status: str | None,
+    target_ip: str | None,
+    port: int = 22,
+    protocol: str = "tcp",
+) -> tuple[bool | None, dict[str, Any]]:
+    """Return True if no exact DENY rule remains for ``target_ip`` on ``port/protocol``."""
+    exists, details = parse_ufw_rule_order(ufw_status, target_ip, port=port, protocol=protocol)
+    if exists is None:
+        return None, details
+    matching = details.get("matching_rules") if isinstance(details, dict) else []
+    has_deny = any(r.get("action") in {"DENY", "REJECT"} and r.get("exact_ip_match") for r in (matching or []))
+    return (not has_deny), {
+        **details,
+        "rule_absent": not has_deny,
+        "reason": f"No exact DENY rule remains for {target_ip} on {port}/{protocol}" if not has_deny else f"DENY rule still present for {target_ip} on {port}/{protocol}",
     }
 
 

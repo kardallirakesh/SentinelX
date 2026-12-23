@@ -164,10 +164,28 @@ def verify_factual_claims(
     }
 
 
-async def run_investigation(payload: InvestigationInput | Mapping[str, Any], *, config: AgentConfig | None = None, llm_callable: Any | None = None) -> InvestigationOutput:
+async def run_investigation(
+    payload: InvestigationInput | Mapping[str, Any],
+    *,
+    config: AgentConfig | None = None,
+    llm_callable: Any | None = None,
+    session: Any | None = None,
+    server_id: str | None = None,
+) -> InvestigationOutput:
     cfg = config or load_agent_config()
     data = payload if isinstance(payload, InvestigationInput) else InvestigationInput.model_validate(payload)
-    report, model = await investigate(data.evidence_bundle, config=cfg, llm_callable=llm_callable)
+    resolved_server_id = server_id or (
+        (data.evidence_bundle.get("server") or {}).get("id")
+        if isinstance(data.evidence_bundle.get("server"), dict)
+        else None
+    )
+    report, model = await investigate(
+        data.evidence_bundle,
+        config=cfg,
+        llm_callable=llm_callable,
+        session=session,
+        server_id=str(resolved_server_id) if resolved_server_id else None,
+    )
     stored_events = data.stored_events or list(data.evidence_bundle.get("events") or [])
     known_ids = {str(ev.get("event_id")) for ev in stored_events if ev.get("event_id")}
     if known_ids:

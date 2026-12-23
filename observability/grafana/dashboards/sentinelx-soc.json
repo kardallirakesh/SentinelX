@@ -1,0 +1,206 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": { "type": "grafana", "uid": "-- Grafana --" },
+        "enable": true,
+        "hide": true,
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "templating": {
+    "list": [
+      {
+        "current": { "selected": true, "text": "shrav-virtual-machine", "value": "shrav-virtual-machine" },
+        "datasource": { "type": "prometheus", "uid": "Prometheus" },
+        "definition": "label_values(sentinelx_server_heartbeat_age_seconds, hostname)",
+        "includeAll": false,
+        "label": "Host",
+        "name": "host",
+        "query": { "query": "label_values(sentinelx_server_heartbeat_age_seconds, hostname)", "refId": "StandardVariableQuery" },
+        "refresh": 2,
+        "type": "query"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 },
+      "id": 1,
+      "title": "System Overview — $host",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 70 }, { "color": "red", "value": 90 }] } } },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 1 },
+      "id": 2,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "expr": "100 - (avg(rate(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"}[1m])) * 100)", "legendFormat": "CPU (node_exporter)", "refId": "A" },
+        { "expr": "sentinelx_server_cpu_percent{hostname=\"$host\"}", "legendFormat": "CPU (Watchtower)", "refId": "B" }
+      ],
+      "title": "CPU Usage %",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 75 }, { "color": "red", "value": 90 }] } } },
+      "gridPos": { "h": 4, "w": 4, "x": 4, "y": 1 },
+      "id": 3,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "expr": "(1 - (node_memory_MemAvailable_bytes{instance=\"$host\"} / node_memory_MemTotal_bytes{instance=\"$host\"})) * 100", "legendFormat": "RAM (node_exporter)", "refId": "A" },
+        { "expr": "sentinelx_server_memory_percent{hostname=\"$host\"}", "legendFormat": "RAM (Watchtower)", "refId": "B" }
+      ],
+      "title": "RAM Usage %",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100, "thresholds": { "mode": "absolute", "steps": [{ "color": "green", "value": null }, { "color": "orange", "value": 80 }, { "color": "red", "value": 92 }] } } },
+      "gridPos": { "h": 4, "w": 4, "x": 8, "y": 1 },
+      "id": 4,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "expr": "sentinelx_server_disk_percent{hostname=\"$host\"}", "legendFormat": "Disk (Watchtower)", "refId": "A" }
+      ],
+      "title": "Disk Usage %",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 4, "w": 4, "x": 12, "y": 1 },
+      "id": 5,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "expr": "node_time_seconds{instance=\"$host\"} - node_boot_time_seconds{instance=\"$host\"}", "legendFormat": "Uptime", "refId": "A" }
+      ],
+      "title": "Uptime (node_exporter)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "mappings": [{ "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }] } },
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 1 },
+      "id": 6,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "up{job=\"node-exporter-ubuntu\",instance=\"$host\"}", "refId": "A" }],
+      "title": "Node Exporter",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "mappings": [{ "options": { "0": { "color": "red", "text": "DOWN" }, "1": { "color": "green", "text": "UP" } }, "type": "value" }] } },
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 1 },
+      "id": 7,
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "up{job=\"sentinelx-backend\"}", "refId": "A" }],
+      "title": "Backend Scrape",
+      "type": "stat"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 5 },
+      "id": 8,
+      "title": "Host & Process Telemetry",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 } },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 6 },
+      "id": 9,
+      "targets": [
+        { "expr": "100 - (avg(rate(node_cpu_seconds_total{instance=\"$host\",mode=\"idle\"}[1m])) * 100)", "legendFormat": "CPU % (node_exporter)", "refId": "A" },
+        { "expr": "sentinelx_server_cpu_percent{hostname=\"$host\"}", "legendFormat": "CPU % (Watchtower)", "refId": "B" }
+      ],
+      "title": "CPU Usage % Over Time",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "percent", "min": 0, "max": 100 } },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 6 },
+      "id": 10,
+      "targets": [
+        { "expr": "(1 - (node_memory_MemAvailable_bytes{instance=\"$host\"} / node_memory_MemTotal_bytes{instance=\"$host\"})) * 100", "legendFormat": "RAM % (node_exporter)", "refId": "A" },
+        { "expr": "sentinelx_server_memory_percent{hostname=\"$host\"}", "legendFormat": "RAM % (Watchtower)", "refId": "B" }
+      ],
+      "title": "Memory Usage % Over Time",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": {} },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 6 },
+      "id": 11,
+      "targets": [
+        { "expr": "sentinelx_server_process_count{hostname=\"$host\"}", "legendFormat": "Processes (Watchtower)", "refId": "A" },
+        { "expr": "node_load1{instance=\"$host\"}", "legendFormat": "Load 1m", "refId": "B" },
+        { "expr": "node_procs_running{instance=\"$host\"}", "legendFormat": "Running (node_exporter)", "refId": "C" }
+      ],
+      "title": "Processes & Load Average",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 14 },
+      "id": 12,
+      "title": "Network Overview & Monitoring Health",
+      "type": "row"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "Bps" } },
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 15 },
+      "id": 13,
+      "targets": [
+        { "expr": "sum(rate(node_network_receive_bytes_total{instance=\"$host\",device!~\"lo\"}[1m]))", "legendFormat": "RX (node_exporter)", "refId": "A" },
+        { "expr": "sum(rate(node_network_transmit_bytes_total{instance=\"$host\",device!~\"lo\"}[1m]))", "legendFormat": "TX (node_exporter)", "refId": "B" },
+        { "expr": "sentinelx_server_network_rx_bytes_per_second{hostname=\"$host\"}", "legendFormat": "RX (Watchtower)", "refId": "C" },
+        { "expr": "sentinelx_server_network_tx_bytes_per_second{hostname=\"$host\"}", "legendFormat": "TX (Watchtower)", "refId": "D" }
+      ],
+      "title": "Network RX / TX (bytes/sec)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 15 },
+      "id": 14,
+      "targets": [{ "expr": "sentinelx_events_total", "legendFormat": "{{type}}", "refId": "A" }],
+      "title": "Security Events by Type",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 15 },
+      "id": 15,
+      "targets": [
+        { "expr": "sentinelx_server_heartbeat_age_seconds{hostname=\"$host\"}", "legendFormat": "Heartbeat Age (s)", "refId": "A" },
+        { "expr": "time() - timestamp(up{job=\"sentinelx-backend\"})", "legendFormat": "Last Scrape Age (s)", "refId": "B" }
+      ],
+      "title": "Agent Heartbeat & Scrape Freshness",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 39,
+  "tags": ["sentinelx", "soc", "observability"],
+  "time": { "from": "now-15m", "to": "now" },
+  "timezone": "browser",
+  "title": "SentinelX SOC Observability",
+  "uid": "sentinelx-soc-main",
+  "version": 2
+}

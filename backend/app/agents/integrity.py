@@ -61,7 +61,10 @@ def run_integrity_audit(
 
     # IC1 (CRITICAL): Expected stage records exist, timestamps in order, valid skip reasons
     ic1_problems: list[str] = []
-    for name in ("detection", "investigation", "response", "verification"):
+    expected_stages = ("detection", "investigation", "response", "verification")
+    if "monitor" in agent_map:
+        expected_stages = ("monitor",) + expected_stages
+    for name in expected_stages:
         rec = agent_map.get(name)
         if rec is None:
             ic1_problems.append(f"Missing stage record: {name}")
@@ -115,21 +118,27 @@ def run_integrity_audit(
     checks["IC3"] = ic3
     details.append(_check_entry("IC3", "Metric & heartbeat continuity", ic3, ic3_ev, critical=True))
 
-    # IC4 (CRITICAL): Agent connection continuity
+    # IC4 (CRITICAL): Agent connection & lane continuity
+    lane_status = monitoring.get("lane_status") if isinstance(monitoring.get("lane_status"), dict) else {}
+    lane_errors = [f"{ln}={info.get('status')}" for ln, info in lane_status.items() if isinstance(info, dict) and info.get("status") == "error"]
     if hb_age is None:
         ic4, ic4_ev = None, "Heartbeat history unavailable; cannot verify continuous connection."
     elif isinstance(hb_age, (int, float)) and hb_age > cfg.heartbeat_silence_seconds:
         ic4, ic4_ev = False, f"Agent heartbeat stale/disconnected ({hb_age:.1f}s since last heartbeat)."
     elif gaps:
         ic4, ic4_ev = False, f"Suspected connection interruption during window ({len(gaps)} telemetry gap(s))."
+    elif lane_errors:
+        ic4, ic4_ev = False, f"Collector lane error(s): {', '.join(lane_errors)}."
     else:
-        ic4, ic4_ev = True, f"Agent heartbeat recent ({hb_age:.1f}s ago) with no telemetry gaps."
+        ic4, ic4_ev = True, f"Agent heartbeat recent ({hb_age:.1f}s ago) with no telemetry gaps or lane errors."
     checks["IC4"] = ic4
-    details.append(_check_entry("IC4", "Agent connection continuity", ic4, ic4_ev, critical=True))
+    details.append(_check_entry("IC4", "Agent connection & lane continuity", ic4, ic4_ev, critical=True))
 
-    # IC5: Event stream sanity
+    # IC5 (CRITICAL): Event stream completeness (duplicates, server IDs, seq gaps, queue depth)
+    seq_gaps = list(monitoring.get("seq_gaps") or [])
+    queue_depth = monitoring.get("queue_depth")
     if not events:
-        ic5, ic5_ev = None, "No events in window; event stream sanity checks (and sequence gaps) unavailable."
+        ic5, ic5_ev = None, "No events in window; event stream completeness checks unavailable."
     else:
         seen_ids: set[str] = set()
         dup_count = missing_server = future_count = 0
@@ -143,16 +152,27 @@ def run_integrity_audit(
             ts = _parse_iso(ev.get("timestamp"))
             if ts and (ts - now).total_seconds() > cfg.clock_skew_max_seconds:
                 future_count += 1
-        if dup_count or missing_server or future_count:
-            ic5, ic5_ev = False, f"Anomalies: duplicates={dup_count}, missing_server_id={missing_server}, future_timestamps={future_count}."
+        queue_stuck = isinstance(queue_depth, int) and queue_depth > 0
+        if dup_count or missing_server or future_count or seq_gaps or queue_stuck:
+            ic5, ic5_ev = False, f"Anomalies: duplicates={dup_count}, missing_server_id={missing_server}, future_timestamps={future_count}, seq_gaps={len(seq_gaps)}, queue_depth={queue_depth}."
         else:
-            ic5, ic5_ev = True, f"Checked {len(events)} event(s): no duplicates, missing server IDs, or future timestamps. Sequence-gap checking requires VM collector changes."
+            ic5, ic5_ev = True, f"Checked {len(events)} event(s): no duplicates, missing server IDs, future timestamps, or sequence gaps."
     checks["IC5"] = ic5
-    details.append(_check_entry("IC5", "Event stream sanity", ic5, ic5_ev))
+    details.append(_check_entry("IC5", "Event stream completeness", ic5, ic5_ev, critical=True))
 
-    # IC6: Audit-loss counters (not collected today)
-    checks["IC6"] = None
-    details.append(_check_entry("IC6", "Audit-loss counters", None, "Not collected by current VM agent."))
+    # IC6 (CRITICAL): Audit-loss counters
+    audit_lost_delta = monitoring.get("audit_lost_delta")
+    audit_lost = monitoring.get("audit_lost")
+    if isinstance(audit_lost_delta, int):
+        ic6 = audit_lost_delta == 0
+        ic6_ev = "No audit events lost in window." if ic6 else f"auditctl lost counter increased by {audit_lost_delta}."
+    elif isinstance(audit_lost, int):
+        ic6 = audit_lost == 0
+        ic6_ev = "auditctl lost count is 0." if ic6 else f"auditctl reports {audit_lost} lost event(s)."
+    else:
+        ic6, ic6_ev = None, "Audit-loss counter not reported by host collector."
+    checks["IC6"] = ic6
+    details.append(_check_entry("IC6", "Audit-loss counters", ic6, ic6_ev, critical=True))
 
     # IC7: Optional Prometheus reachability
     if not cfg.prometheus_url:
@@ -230,7 +250,9 @@ def run_integrity_audit(
     checks["IC10"] = ic10
     details.append(_check_entry("IC10", "Evidence integrity & duplicate-action guard", ic10, ic10_ev))
 
-    score, status, passed, performed, skipped_ids = compute_integrity_result(checks)
+    score, status, passed, performed, skipped_ids = compute_integrity_result(
+        checks, critical_check_ids=("IC1", "IC3", "IC4", "IC5", "IC6")
+    )
     return {
         "status": status,
         "score": score,

@@ -140,15 +140,19 @@ def deduplicate_ssh_failures(events: Sequence[Mapping[str, Any]], pair_window_se
         paired = False
         for existing in reversed(deduped):
             ex_ts = _parse_ts(existing.get("timestamp_dt") or existing.get("timestamp"))
-            if ts and ex_ts and (ts - ex_ts).total_seconds() > pair_window_seconds:
-                break
             ex_fields = existing.get("fields") if isinstance(existing.get("fields"), dict) else {}
+            ex_port = ex_fields.get("source_port")
+            same_session_port = port is not None and ex_port is not None and str(port) == str(ex_port)
+            allowed_gap = max(pair_window_seconds, 15) if same_session_port else pair_window_seconds
+            if ts and ex_ts and (ts - ex_ts).total_seconds() > max(pair_window_seconds, 15):
+                break
             if (
                 ip
                 and str(existing.get("source_ip") or "") == ip
                 and str(existing.get("username") or "") == user
                 and str(existing.get("type") or "").lower() != ev_type
-                and (port is None or ex_fields.get("source_port") in (None, port))
+                and (port is None or ex_port in (None, port))
+                and (ts is None or ex_ts is None or (ts - ex_ts).total_seconds() <= allowed_gap)
             ):
                 ids = list(existing.get("_paired_event_ids") or [str(existing.get("event_id"))])
                 ids.append(str(ev.get("event_id")))
@@ -268,6 +272,7 @@ def detect_window_findings(
     baseline_metrics: Sequence[Mapping[str, Any]] = (),
     server: Mapping[str, Any] | None = None,
     heartbeat_silence_detected: bool = False,
+    seq_gaps: Sequence[Mapping[str, Any]] = (),
     config: AgentConfig | None = None,
 ) -> DetectionOutput:
     cfg = config or load_agent_config()
@@ -396,15 +401,27 @@ def detect_window_findings(
 
     # R-PROC-001
     susp_prefixes = ("/tmp/", "/var/tmp/", "/dev/shm/")
-    proc_events = [
-        ev for ev in events
-        if str(ev.get("type") or "").lower() in {"audit_process_activity", "audit_sentinelx_process_execution", "audit_execve"}
-        and any(p in " ".join((_extract_audit_path(ev), str((ev.get("fields") or {}).get("a0") if isinstance(ev.get("fields"), dict) else ""), str(ev.get("raw_message") or ""))) for p in susp_prefixes)
-    ]
+    proc_events = []
+    for ev in events:
+        ev_type = str(ev.get("type") or "").lower()
+        if ev_type not in {"audit_process_activity", "audit_sentinelx_process_execution", "audit_execve", "process_exec", "process_snapshot"}:
+            continue
+        fields = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
+        execve_args = fields.get("execve_args") if isinstance(fields.get("execve_args"), list) else []
+        haystack = " ".join((
+            _extract_audit_path(ev),
+            str(fields.get("a0") or ""),
+            str(fields.get("cmdline") or fields.get("command_line") or ""),
+            " ".join(str(x) for x in execve_args[:6]),
+            str(ev.get("raw_message") or ""),
+        ))
+        deleted_flag = bool(fields.get("deleted_executable")) or "(deleted)" in haystack.lower()
+        if deleted_flag or any(p in haystack for p in susp_prefixes):
+            proc_events.append(ev)
     if proc_events:
         first = proc_events[0]
         fields = first.get("fields") if isinstance(first.get("fields"), dict) else {}
-        is_root = str(fields.get("uid") or "") == "0" or str(fields.get("auid") or "") == "0"
+        is_root = str(fields.get("uid") or "") == "0" or str(fields.get("auid") or "") == "0" or str(fields.get("euid") or "") == "0"
         matched_rules.add("R-PROC-001")
         findings.append(_make_finding(
             rule_id="R-PROC-001",
@@ -412,22 +429,27 @@ def detect_window_findings(
             evidence_event_ids=[str(e.get("event_id")) for e in proc_events[:20]],
             source_ip=str(first.get("source_ip")) if first.get("source_ip") else None,
             username=str(first.get("username")) if first.get("username") else None,
-            explanation=f"{len(proc_events)} audit execution record(s) referenced suspicious temporary paths.",
-            missing_information="Full argv/parent process tree may be incomplete in current audit collector.",
+            explanation=f"{len(proc_events)} execution record(s) referenced suspicious temporary paths or deleted executables.",
+            missing_information="Full argv/parent process tree may be incomplete if audit EXECVE decoding is not enabled on the host.",
             confidence=75.0,
         ))
 
-    # R-PRIV-001
+    # R-PRIV-001 (exclude raw sshd audit_authentication records; SSH failures are correlated by R-AUTH-001..003)
     flagged_kw = ("useradd", "usermod", "userdel", "passwd", "visudo", "chmod +s", "chown root")
     priv_events = []
     for ev in events:
-        if str(ev.get("type") or "").lower() not in {"audit_user_command", "audit_authentication", "audit_user_acct", "audit_user_cmd"}:
+        ev_type = str(ev.get("type") or "").lower()
+        if ev_type not in {"audit_user_command", "audit_authentication", "audit_user_acct", "audit_user_cmd", "sudo_event", "su_event"}:
             continue
         fields = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
-        res = str(fields.get("res") or "").strip().lower()
-        cmd = str(fields.get("cmd") or "").lower()
+        res = str(fields.get("res") or fields.get("result") or "").strip().lower()
+        exe = str(fields.get("exe") or "").strip().lower()
+        cmd = str(fields.get("cmd") or fields.get("decoded_cmd") or fields.get("command_line") or "").lower()
         raw = str(ev.get("raw_message") or "").lower()
-        if res in {"failed", "fail", "no"} or any(kw in cmd or kw in raw for kw in flagged_kw):
+        has_keyword = any(kw in cmd or kw in raw for kw in flagged_kw)
+        if ev_type == "audit_authentication" and exe.endswith("/sshd") and not has_keyword:
+            continue
+        if res in {"failed", "fail", "no"} or has_keyword:
             priv_events.append(ev)
     if priv_events:
         first = priv_events[0]
@@ -443,19 +465,29 @@ def detect_window_findings(
             confidence=75.0,
         ))
 
-    # R-DEF-001
+    # R-DEF-001 (audit tampering, audit_lost increase, seq gaps, heartbeat silence)
     def_events = [ev for ev in events if str(ev.get("type") or "").lower() in {"audit_config_change", "audit_daemon_end"} or "config_change" in str(ev.get("type") or "").lower()]
-    if def_events or heartbeat_silence_detected:
+    audit_loss_events = [
+        ev for ev in events
+        if isinstance(ev.get("fields"), dict) and isinstance(ev["fields"].get("audit_lost_delta"), int) and ev["fields"]["audit_lost_delta"] > 0
+    ]
+    seq_gap_detected = bool(seq_gaps or srv.get("seq_gaps"))
+    if def_events or audit_loss_events or heartbeat_silence_detected or seq_gap_detected:
         matched_rules.add("R-DEF-001")
-        reasons = ([f"{len(def_events)} audit config change/stop event(s)"] if def_events else []) + ([f"heartbeat silence exceeded {cfg.heartbeat_silence_seconds}s"] if heartbeat_silence_detected else [])
+        reasons = (
+            ([f"{len(def_events)} audit config change/stop event(s)"] if def_events else [])
+            + ([f"{len(audit_loss_events)} audit-loss counter increase event(s)"] if audit_loss_events else [])
+            + ([f"heartbeat silence exceeded {cfg.heartbeat_silence_seconds}s"] if heartbeat_silence_detected else [])
+            + (["event sequence gap detected"] if seq_gap_detected else [])
+        )
         findings.append(_make_finding(
             rule_id="R-DEF-001",
-            factors={"velocity": None, "authentication": None, "privilege": privilege_score_from_level("account_modification" if def_events else "unexpected_sudo"), "baseline": baseline_b, "asset_criticality": c_score},
-            evidence_event_ids=[str(e.get("event_id")) for e in def_events[:20]],
+            factors={"velocity": None, "authentication": None, "privilege": privilege_score_from_level("account_modification" if (def_events or audit_loss_events) else "unexpected_sudo"), "baseline": baseline_b, "asset_criticality": c_score},
+            evidence_event_ids=[str(e.get("event_id")) for e in (def_events + audit_loss_events)[:20]],
             source_ip=None,
             username=None,
             explanation="Monitoring integrity warning: " + "; ".join(reasons) + ".",
-            missing_information="Audit loss counters and heartbeat sequence numbers are not collected today.",
+            missing_information="Audit loss counters and heartbeat sequence numbers may be absent on older collectors.",
             confidence=80.0,
         ))
 
@@ -473,39 +505,140 @@ def detect_window_findings(
             confidence=60.0,
         ))
 
-    # Auto-activating future telemetry rules
-    net_scan = [e for e in events if str(e.get("type") or "").lower() in {"net_connection", "firewall_drop", "port_scan_probe"}]
+    # Auto-activating telemetry rules (tshark / network / DNS / process / syscall)
+    net_scan = [e for e in events if str(e.get("type") or "").lower() in {"net_connection", "firewall_drop", "port_scan_probe", "syn_scan_indicator", "network_port_scan_indicator", "flow_summary", "network_flow_summary"}]
     if net_scan:
         by_ip: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
         for ev in net_scan:
             if ev.get("source_ip"):
                 by_ip[str(ev["source_ip"])].append(ev)
         for ip, group in by_ip.items():
-            ports = {(e.get("fields") or {}).get("dst_port") for e in group if isinstance(e.get("fields"), dict) and (e.get("fields") or {}).get("dst_port") is not None}
-            if len(ports) >= 15:
+            # Explicit syn_scan_indicator or sliding SYN-only distinct destination ports
+            ports: set[Any] = set()
+            scan_ev_ids: list[str] = []
+            for e in group:
+                ef = e.get("fields") if isinstance(e.get("fields"), dict) else {}
+                ev_type = str(e.get("type") or "").lower()
+                dst_port = ef.get("dst_port", ef.get("destination_port"))
+                if ev_type in {"syn_scan_indicator", "network_port_scan_indicator"}:
+                    distinct = ef.get("distinct_dst_ports")
+                    if isinstance(distinct, int) and distinct >= cfg.syn_scan_port_threshold:
+                        ports.update(range(distinct))
+                        scan_ev_ids.append(str(e.get("event_id")))
+                elif ev_type in {"flow_summary", "network_flow_summary"}:
+                    syn_only = int(ef.get("syn_only_count") or 0)
+                    if syn_only > 0 and dst_port is not None:
+                        ports.add(dst_port)
+                        scan_ev_ids.append(str(e.get("event_id")))
+                elif dst_port is not None:
+                    ports.add(dst_port)
+                    scan_ev_ids.append(str(e.get("event_id")))
+            if len(ports) >= cfg.syn_scan_port_threshold:
                 matched_rules.add("R-NET-001")
-                findings.append(_make_finding(rule_id="R-NET-001", factors={"velocity": velocity_score(len(ports), 15), "authentication": None, "privilege": None, "baseline": baseline_b, "asset_criticality": c_score}, evidence_event_ids=[str(e.get("event_id")) for e in group[:20]], source_ip=ip, username=None, explanation=f"{len(ports)} distinct destination ports probed by {ip}.", confidence=85.0))
+                findings.append(_make_finding(rule_id="R-NET-001", factors={"velocity": velocity_score(len(ports), cfg.syn_scan_port_threshold), "authentication": None, "privilege": None, "baseline": baseline_b, "asset_criticality": c_score}, evidence_event_ids=list(dict.fromkeys(scan_ev_ids or [str(e.get("event_id")) for e in group[:20]]))[:20], source_ip=ip, username=None, explanation=f"{len(ports)} distinct destination ports probed by {ip} (threshold: {cfg.syn_scan_port_threshold}).", confidence=85.0))
 
-    dns_events = [e for e in events if str(e.get("type") or "").lower() in {"dns_query", "dns_response"}]
+    # R-NET-004: Outbound beaconing (8+ flows to one external dst IP:port with CV < 0.15)
+    flow_events = [e for e in events if str(e.get("type") or "").lower() in {"flow_summary", "network_flow_summary", "outbound_connection", "netflow"}]
+    if flow_events:
+        grouped_flows: dict[tuple[str, str], list[datetime]] = defaultdict(list)
+        flow_ev_map: dict[tuple[str, str], list[str]] = defaultdict(list)
+        for ev in flow_events:
+            ef = ev.get("fields") if isinstance(ev.get("fields"), dict) else {}
+            dst_ip = str(ef.get("dst_ip") or ef.get("destination_ip") or "").strip()
+            dst_port = str(ef.get("dst_port") or ef.get("destination_port") or "").strip()
+            ts = _parse_ts(ev.get("timestamp_dt") or ev.get("timestamp"))
+            if not dst_ip or dst_ip in cfg.known_external_allowlist or ts is None:
+                continue
+            key = (dst_ip, dst_port)
+            grouped_flows[key].append(ts)
+            flow_ev_map[key].append(str(ev.get("event_id")))
+        for (dst_ip, dst_port), timestamps in grouped_flows.items():
+            if len(timestamps) < cfg.beaconing_min_flows:
+                continue
+            ordered = sorted(timestamps)
+            intervals = [(b - a).total_seconds() for a, b in zip(ordered, ordered[1:]) if (b - a).total_seconds() > 0]
+            if len(intervals) < cfg.beaconing_min_flows - 1:
+                continue
+            mean_iv = sum(intervals) / len(intervals)
+            if mean_iv <= 0:
+                continue
+            variance = sum((x - mean_iv) ** 2 for x in intervals) / len(intervals)
+            cv = math.sqrt(variance) / mean_iv
+            if cv < cfg.beaconing_max_cv:
+                matched_rules.add("R-NET-004")
+                findings.append(_make_finding(
+                    rule_id="R-NET-004",
+                    factors={"velocity": velocity_score(len(timestamps), cfg.beaconing_min_flows), "authentication": None, "privilege": privilege_score_from_level("unexpected_sudo"), "baseline": baseline_b, "asset_criticality": c_score},
+                    evidence_event_ids=flow_ev_map[(dst_ip, dst_port)][:20],
+                    source_ip=dst_ip,
+                    username=None,
+                    explanation=f"Periodic outbound flow cadence to {dst_ip}:{dst_port or '?'} ({len(timestamps)} flows, interval CV={cv:.3f} < {cfg.beaconing_max_cv}).",
+                    confidence=75.0,
+                ))
+
+    # R-DNS-001: High-entropy long labels (>3.5 on len>=12), NXDOMAIN burst, or long/TXT tunneling
+    dns_events = [e for e in events if str(e.get("type") or "").lower() in {"dns_query", "network_dns_query", "dns_response"}]
     if dns_events:
-        high_ent = [e for e in dns_events if _shannon_entropy(str((e.get("fields") or {}).get("query") or "").split(".")[0]) >= 3.8]
-        nxd = [e for e in dns_events if str((e.get("fields") or {}).get("rcode") or "").upper() == "NXDOMAIN"]
-        if high_ent or len(nxd) >= 20:
-            flagged = high_ent or nxd
+        high_ent = []
+        txt_long = []
+        nxd = []
+        for e in dns_events:
+            ef = e.get("fields") if isinstance(e.get("fields"), dict) else {}
+            qname = str(ef.get("query") or ef.get("dns_qry_name") or "")
+            left_label = qname.split(".")[0] if qname else ""
+            qtype = str(ef.get("qtype") or ef.get("dns_qry_type") or "").upper()
+            rcode = str(ef.get("rcode") or ef.get("dns_flags_rcode") or "").upper()
+            if len(left_label) >= cfg.dns_min_label_length and _shannon_entropy(left_label) >= cfg.dns_entropy_threshold:
+                high_ent.append(e)
+            if (qtype in {"TXT", "16"} or len(qname) >= 50) and len(left_label) >= cfg.dns_min_label_length:
+                txt_long.append(e)
+            if rcode in {"NXDOMAIN", "3"}:
+                nxd.append(e)
+        nxd_burst = len(nxd) >= cfg.dns_nxdomain_min_queries and (len(nxd) / max(1, len(dns_events))) > cfg.dns_nxdomain_ratio_threshold
+        if high_ent or nxd_burst or len(txt_long) >= 5:
+            flagged = high_ent or (nxd if nxd_burst else txt_long)
             matched_rules.add("R-DNS-001")
-            findings.append(_make_finding(rule_id="R-DNS-001", factors={"velocity": velocity_score(len(flagged), 20), "authentication": None, "privilege": None, "baseline": baseline_b, "asset_criticality": c_score}, evidence_event_ids=[str(e.get("event_id")) for e in flagged[:20]], source_ip=str(flagged[0].get("source_ip")) if flagged[0].get("source_ip") else None, username=None, explanation=f"DNS anomaly: {len(high_ent)} high-entropy queries, {len(nxd)} NXDOMAIN responses.", confidence=75.0))
+            findings.append(_make_finding(
+                rule_id="R-DNS-001",
+                factors={"velocity": velocity_score(len(flagged), cfg.dns_nxdomain_min_queries), "authentication": None, "privilege": None, "baseline": baseline_b, "asset_criticality": c_score},
+                evidence_event_ids=[str(e.get("event_id")) for e in flagged[:20]],
+                source_ip=str(flagged[0].get("source_ip")) if flagged[0].get("source_ip") else None,
+                username=None,
+                explanation=f"DNS anomaly: {len(high_ent)} high-entropy label(s), {len(nxd)}/{len(dns_events)} NXDOMAIN, {len(txt_long)} long/TXT query(ies).",
+                confidence=75.0,
+            ))
 
+    proxy_ports = {1080, 3128, 8080, 9050}
+    tunnel_keywords = ("ssh -d", "ssh -l", "ssh -r", "socat", "chisel")
     for rule_id, ev_types, msg in (
-        ("R-NET-002", {"listening_port_opened", "port_snapshot"}, "new listening port event(s) detected"),
+        ("R-NET-002", {"listening_port_opened", "listening_port_added", "listening_port_removed", "port_snapshot"}, "new listening port event(s) detected"),
         ("R-NET-003", {"proxy_connection", "tunnel_detected", "ssh_port_forward"}, "proxy/tunnel indicator event(s) detected"),
-        ("R-PROC-002", {"process_exec", "process_snapshot"}, "process execution(s) launched from temporary directory"),
+        ("R-PROC-002", {"process_exec", "process_snapshot"}, "suspicious/high-CPU process snapshot event(s) detected"),
         ("R-SYS-001", {"syscall_ptrace", "audit_ptrace"}, "ptrace syscall activity detected"),
         ("R-SYS-002", {"syscall_module", "audit_kern_module"}, "kernel module load activity detected"),
         ("R-SYS-003", {"syscall_setuid", "audit_priv_transition"}, "privilege transition syscall detected"),
     ):
         matched_ev = [e for e in events if str(e.get("type") or "").lower() in ev_types]
-        if rule_id == "R-PROC-002":
-            matched_ev = [e for e in matched_ev if any(p in str((e.get("fields") or {}).get("exe") or "") for p in susp_prefixes)]
+        if rule_id == "R-NET-002":
+            # Only flag listening_port_removed as informational observation, not threat
+            matched_ev = [e for e in matched_ev if str(e.get("type") or "").lower() != "listening_port_removed"]
+        elif rule_id == "R-NET-003" and not matched_ev:
+            # Also detect tunnel tools from audit/process command lines
+            for e in events:
+                ef = e.get("fields") if isinstance(e.get("fields"), dict) else {}
+                cmd = (str(ef.get("command_line") or ef.get("cmd") or ef.get("cmdline") or "") + " " + str(e.get("raw_message") or "")).lower()
+                port = ef.get("dst_port", ef.get("port", ef.get("local_port")))
+                if any(kw in cmd for kw in tunnel_keywords) or (isinstance(port, int) and port in proxy_ports):
+                    matched_ev.append(e)
+        elif rule_id == "R-PROC-002":
+            filtered = []
+            for e in matched_ev:
+                ef = e.get("fields") if isinstance(e.get("fields"), dict) else {}
+                exe_path = str(ef.get("exe") or ef.get("executable") or "")
+                cpu_pct = ef.get("cpu_percent")
+                if any(p in exe_path for p in susp_prefixes) or (isinstance(cpu_pct, (int, float)) and cpu_pct >= cfg.process_high_cpu_threshold):
+                    filtered.append(e)
+            matched_ev = filtered
         if matched_ev:
             matched_rules.add(rule_id)
             findings.append(_make_finding(rule_id=rule_id, factors={"velocity": None, "authentication": None, "privilege": privilege_score_from_level("unexpected_sudo" if rule_id.startswith("R-NET") else "suspicious_privileged_execution"), "baseline": baseline_b, "asset_criticality": c_score}, evidence_event_ids=[str(e.get("event_id")) for e in matched_ev[:20]], source_ip=str(matched_ev[0].get("source_ip")) if matched_ev[0].get("source_ip") else None, username=str(matched_ev[0].get("username")) if matched_ev[0].get("username") else None, explanation=f"{len(matched_ev)} {msg}.", confidence=80.0))
@@ -529,8 +662,18 @@ def detect_window_findings(
             no_threat_reason=None,
         )
 
+    max_burst = 0
+    for ip_failures in failures_by_ip.values():
+        ip_failures.sort(key=lambda e: _parse_ts(e.get("timestamp_dt") or e.get("timestamp")) or datetime.min)
+        for idx, ev in enumerate(ip_failures):
+            ts = _parse_ts(ev.get("timestamp_dt") or ev.get("timestamp"))
+            if ts is None:
+                continue
+            cnt = sum(1 for o in ip_failures[: idx + 1] if (_parse_ts(o.get("timestamp_dt") or o.get("timestamp")) or datetime.min) >= ts - timedelta(seconds=cfg.ssh_window_seconds))
+            if cnt > max_burst:
+                max_burst = cnt
     reason = (
-        f"Observed {len(dedup_failures)} isolated SSH failure attempt(s) below threshold ({cfg.ssh_failure_threshold}); treated as observation, not an incident."
+        f"Observed {len(dedup_failures)} total SSH failure attempt(s) across window; max burst in {cfg.ssh_window_seconds}s was {max_burst} (threshold: {cfg.ssh_failure_threshold}); treated as observation, not an incident."
         if dedup_failures
         else "No active detection rule matched telemetry in this window."
     )
