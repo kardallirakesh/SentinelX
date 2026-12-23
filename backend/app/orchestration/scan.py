@@ -103,16 +103,93 @@ async def run_scan(scan_id: str) -> None:
         )
         metrics = metric_result.scalars().all()
 
-    failures = [event for event in events if event.type in {"ssh_auth_failure", "ssh_invalid_user"}]
-    sensitive = [
+    failures = [
         event for event in events
-        if event.type.startswith("audit_")
-        or str((event.fields or {}).get("key") or "") in {
-            "sentinelx_identity",
-            "sentinelx_sudoers",
-            "sentinelx_ssh_config",
-        }
+        if event.type in {"ssh_auth_failure", "ssh_invalid_user"}
     ]
+
+    watched_keys = {
+        "sentinelx_identity",
+        "sentinelx_sudoers",
+        "sentinelx_ssh_config",
+    }
+
+    watched_paths = (
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        "/etc/ssh/sshd_config",
+    )
+
+    def get_event_fields(event):
+        fields = event.fields or {}
+
+        if not isinstance(fields, dict):
+            return {}
+
+        # Some audit records contain another nested "fields" dictionary.
+        nested = fields.get("fields")
+
+        if isinstance(nested, dict):
+            return {**fields, **nested}
+
+        return fields
+
+    sensitive = []
+
+    audit_anomalies = []
+
+    audit_auth_failures = []
+
+    for event in events:
+        fields = get_event_fields(event)
+
+        key = str(fields.get("key") or "")
+        path = str(fields.get("name") or "")
+        result = str(fields.get("res") or "").lower()
+
+        is_watched_path = any(
+            path == watched_path
+            or path.startswith(watched_path + "/")
+            for watched_path in watched_paths
+        )
+
+        if (
+            event.type == "audit_configuration_change"
+            or key in watched_keys
+            or (
+                event.type == "audit_file_activity"
+                and is_watched_path
+            )
+        ):
+            sensitive.append(event)
+
+        if event.type == "audit_anomaly":
+            audit_anomalies.append(event)
+
+        if (
+            event.type == "audit_authentication"
+            and result in {"failed", "failure"}
+        ):
+            audit_auth_failures.append(event)
+
+    threat_events = list({
+        event.event_id: event
+        for event in (
+            failures
+            + audit_auth_failures
+            + sensitive
+            + audit_anomalies
+        )
+    }.values())
+
+    threat_detected = bool(threat_events)
+
+    failure_count = len(failures) + len(audit_auth_failures)
+    sensitive_count = len(sensitive)
+
     threat_events = failures + sensitive
     threat_detected = bool(threat_events)
     failure_count = len(failures)
@@ -193,12 +270,39 @@ async def run_scan(scan_id: str) -> None:
     if await scan_is_cancelled(scan_id):
         return
 
+    # Compact evidence for Groq; local detection still uses all collected data.
+    selected_events = sorted(
+        threat_events,
+        key=lambda event: (
+            0 if event.type in {"ssh_auth_failure", "ssh_invalid_user"} else 1,
+            -event.timestamp.timestamp(),
+        ),
+    )[:15]
+
+    def metric_average(field: str):
+        values = []
+        for metric in metrics:
+            value = getattr(metric, field, None)
+            if value is not None:
+                try:
+                    values.append(float(value))
+                except (TypeError, ValueError):
+                    pass
+        return round(sum(values) / len(values), 2) if values else None
+
+    latest_metric = metrics[-1] if metrics else None
+
     evidence = {
         "window_minutes": scan.window_minutes,
         "server": {
-            "id": server.id,
             "hostname": server.hostname,
             "ip": server.ip,
+        },
+        "event_counts": {
+            "total_threat_events": len(threat_events),
+            "included_events": len(selected_events),
+            "ssh_failures": failure_count,
+            "sensitive_changes": sensitive_count,
         },
         "events": [
             {
@@ -207,21 +311,27 @@ async def run_scan(scan_id: str) -> None:
                 "timestamp": event.timestamp.isoformat(),
                 "source_ip": event.source_ip,
                 "username": event.username,
-                "raw_message": event.raw_message,
-                "fields": event.fields,
+                "raw_message": str(event.raw_message or "")[:400],
+                "fields": {
+                    str(key)[:60]: str(value)[:150]
+                    for key, value in list((event.fields or {}).items())[:8]
+                },
             }
-            for event in threat_events[:100]
+            for event in selected_events
         ],
-        "metrics": [
-            {
-                "timestamp": metric.timestamp.isoformat(),
-                "cpu": metric.cpu,
-                "memory": metric.memory,
-                "disk": metric.disk,
-                "process_count": metric.process_count,
-            }
-            for metric in metrics[:100]
-        ],
+        "metrics_summary": {
+            "total_samples": len(metrics),
+            "average_cpu": metric_average("cpu"),
+            "average_memory": metric_average("memory"),
+            "average_disk": metric_average("disk"),
+            "average_process_count": metric_average("process_count"),
+            "latest": {
+                "cpu": latest_metric.cpu,
+                "memory": latest_metric.memory,
+                "disk": latest_metric.disk,
+                "process_count": latest_metric.process_count,
+            } if latest_metric else None,
+        },
     }
 
     try:

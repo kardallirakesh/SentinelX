@@ -191,18 +191,27 @@ async def events(
     db: AsyncSession = Depends(get_db),
 ):
     query = select(SecurityEvent)
+
     if type:
         query = query.where(SecurityEvent.type.ilike(f"%{type}%"))
+
     if source:
         query = query.where(SecurityEvent.source_ip == source)
+
     count_query = select(func.count()).select_from(query.subquery())
     total = (await db.execute(count_query)).scalar_one()
+
     result = await db.execute(
-        query.order_by(SecurityEvent.timestamp.desc()).offset((page - 1) * pageSize).limit(pageSize)
+        query.order_by(SecurityEvent.timestamp.desc())
+        .offset((page - 1) * pageSize)
+        .limit(pageSize)
     )
+
     items = []
+
     for row in result.scalars():
         server = await db.get(Server, row.server_id)
+
         items.append({
             "id": row.event_id,
             "timestampUtc": row.timestamp.isoformat() + "Z",
@@ -211,11 +220,19 @@ async def events(
             "username": row.username,
             "serverId": row.server_id,
             "serverHostname": server.hostname if server else None,
-            "severity": "critical",
+            "severity": "info",
             "message": row.raw_message or row.type,
             "rawMessage": row.raw_message,
+            "fields": row.fields or {},
+            "auditEventId": row.audit_event_id,
         })
-    return {"items": items, "total": total, "page": page, "pageSize": pageSize}
+
+    return {
+        "items": items,
+        "total": total,
+        "page": page,
+        "pageSize": pageSize,
+    }
 
 
 @router.get("/metrics/latest")
