@@ -1,9 +1,24 @@
+"""Agent 5: Verification & Pipeline Integrity Audit (The Proof Checker)."""
+
+from __future__ import annotations
+
 from datetime import datetime, timezone
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from pydantic import BaseModel, Field
 
 from app.agents.common import verification_score
+from app.agents.integrity import run_integrity_audit
+from app.agents.scoring import (
+    compute_verification_score as _compute_verification_score,
+    compute_verification_status as _compute_verification_status,
+    map_verification_to_ui,
+)
+from app.agents.ufw_parser import (
+    MANUAL_REMOVAL_NOTE,
+    manual_removal_command,
+    parse_ufw_rule_order,
+)
 
 
 class VerificationInput(BaseModel):
@@ -18,6 +33,7 @@ class VerificationInput(BaseModel):
     c2_rule_correct: bool | None = None
     c3_ufw_active: bool | None = None
     c4_traffic_test: bool | None = None
+    rule_removed_after_expiry: bool | None = None
 
 
 class VerificationOutput(BaseModel):
@@ -27,76 +43,74 @@ class VerificationOutput(BaseModel):
     observed: dict[str, Any]
     evidence: dict[str, Any]
     timestampUtc: str
+    detailed_status: str = "UNKNOWN_OR_INCOMPLETE"
+    checks: dict[str, bool | None] = Field(default_factory=dict)
+    rule_order_details: dict[str, Any] | None = None
+    rule_removed_after_expiry: bool | None = None
+    auto_removal_supported: bool = False
+    auto_removal_note: str = MANUAL_REMOVAL_NOTE
+    manual_removal: dict[str, Any] = Field(default_factory=dict)
+    integrity_audit: dict[str, Any] | None = None
 
 
 def calculate_verification_score(checks: Mapping[str, bool | None]) -> float:
-    ordered = [
-        checks.get("c1_rule_exists"),
-        checks.get("c2_rule_correct"),
-        checks.get("c3_ufw_active"),
-        checks.get("c4_traffic_test"),
-    ]
-    score = sum(1.0 for value in ordered if value is True) / 4.0 * 100.0
-    return round(score, 2)
+    return _compute_verification_score(checks)
 
 
 def verification_status(checks: Mapping[str, bool | None]) -> str:
-    c1 = checks.get("c1_rule_exists")
-    c2 = checks.get("c2_rule_correct")
-    c3 = checks.get("c3_ufw_active")
-    c4 = checks.get("c4_traffic_test")
-    if c1 is False or c2 is False or c3 is False:
-        return "FAILED"
-    if any(value is None for value in (c1, c2, c3, c4)):
-        return "UNKNOWN_OR_INCOMPLETE"
-    if c4 is False:
-        return "NOT_EFFECTIVE"
-    return "VERIFIED_EFFECTIVE"
+    return _compute_verification_status(checks)
 
 
 def run_verification(payload: VerificationInput | Mapping[str, Any]) -> VerificationOutput:
     data = payload if isinstance(payload, VerificationInput) else VerificationInput.model_validate(payload)
+    timestamp = data.observed_at_utc or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    target_ip = str(data.expected.get("ip") or data.observed.get("ip") or "").strip() or None
+    port = int(data.expected.get("port") or 22)
+    protocol = str(data.expected.get("protocol") or "tcp")
+    removal_info = manual_removal_command(target_ip, port=port, protocol=protocol)
+
+    c2_val = data.c2_rule_correct
+    rule_order_details: dict[str, Any] | None = None
+    ufw_status_text = data.observed.get("ufw_status") if isinstance(data.observed, dict) else None
+    if c2_val is None and isinstance(ufw_status_text, str) and target_ip:
+        c2_val, rule_order_details = parse_ufw_rule_order(ufw_status_text, target_ip, port=port, protocol=protocol)
+
     checks = {
         "c1_rule_exists": data.c1_rule_exists,
-        "c2_rule_correct": data.c2_rule_correct,
+        "c2_rule_correct": c2_val,
         "c3_ufw_active": data.c3_ufw_active,
         "c4_traffic_test": data.c4_traffic_test,
     }
+
     if data.passed_checks or data.total_checks:
         score = verification_score(data.passed_checks, data.total_checks)
         if score == 100.0:
-            status = "verified"
+            status, detailed = "verified", "VERIFIED_EFFECTIVE"
         elif data.failed or score < 75.0:
-            status = "failed"
+            status, detailed = "failed", "FAILED"
         else:
-            status = "inconclusive"
-        timestamp = data.observed_at_utc or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            status, detailed = "inconclusive", "UNKNOWN_OR_INCOMPLETE"
         return VerificationOutput(
-            score=score,
-            status=status,
-            expected=data.expected,
-            observed=data.observed,
-            evidence=data.evidence,
-            timestampUtc=timestamp,
+            score=score, status=status, expected=data.expected, observed=data.observed,
+            evidence=data.evidence, timestampUtc=timestamp, detailed_status=detailed,
+            checks=checks, rule_order_details=rule_order_details,
+            rule_removed_after_expiry=data.rule_removed_after_expiry,
+            auto_removal_supported=False, auto_removal_note=MANUAL_REMOVAL_NOTE, manual_removal=removal_info,
         )
-    else:
-        score = calculate_verification_score(checks)
-    raw_status = verification_status(checks)
-    if raw_status == "VERIFIED_EFFECTIVE":
-        status = "verified"
-    elif raw_status == "FAILED" or raw_status == "NOT_EFFECTIVE":
-        status = "failed"
-    else:
-        status = "inconclusive"
-    timestamp = data.observed_at_utc or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    score = calculate_verification_score(checks)
+    detailed = verification_status(checks)
     return VerificationOutput(
-        score=score,
-        status=status,
-        expected=data.expected,
-        observed=data.observed,
-        evidence=data.evidence,
-        timestampUtc=timestamp,
+        score=score, status=map_verification_to_ui(detailed), expected=data.expected, observed=data.observed,
+        evidence=data.evidence, timestampUtc=timestamp, detailed_status=detailed,
+        checks=checks, rule_order_details=rule_order_details,
+        rule_removed_after_expiry=data.rule_removed_after_expiry,
+        auto_removal_supported=False, auto_removal_note=MANUAL_REMOVAL_NOTE, manual_removal=removal_info,
     )
+
+
+def run_pipeline_integrity_audit(*, agents: Sequence[Mapping[str, Any]], server_id: str, monitoring_evidence: Mapping[str, Any] | None = None, findings: Sequence[Mapping[str, Any]] = (), investigation_report: Mapping[str, Any] | None = None, response_actions: Sequence[Mapping[str, Any]] = (), prometheus_reachable: bool | None = None, cancelled: bool = False) -> dict[str, Any]:
+    return run_integrity_audit(agents=agents, server_id=server_id, monitoring_evidence=monitoring_evidence, findings=findings, investigation_report=investigation_report, response_actions=response_actions, prometheus_reachable=prometheus_reachable, cancelled=cancelled)
 
 
 run = run_verification
