@@ -141,6 +141,7 @@ class AgentConfig:
     # Real-time loop controls
     loop_tick_seconds: float = 1.0
     loop_summary_persist_seconds: float = 300.0
+    watch_auto_investigate: bool = False
     investigation_cooldown_seconds: int = 300
     investigation_hourly_budget: int = 20
     ai_per_minute_budget: int = 10
@@ -196,10 +197,27 @@ class AgentConfig:
     # Agent timeouts (seconds)
     detection_timeout_seconds: float = 15.0
     groq_timeout_seconds: float = 45.0
-    response_timeout_seconds: float = 10.0
+    response_groq_timeout_seconds: float = 30.0
+    response_groq_max_retries: int = 2
+    response_max_retry_wait_seconds: float = 15.0
+    response_max_tokens: int = 2500
+    response_timeout_seconds: float = 165.0
     verification_timeout_seconds: float = 20.0
 
-    # Investigation limits
+    def response_retry_budget_seconds(self) -> float:
+        """Total worst-case seconds for Response Groq calls (attempts + backoff + repair)."""
+        attempts = max(1, int(self.response_groq_max_retries) + 1)
+        # Allow up to `attempts` LLM calls + retry sleeps + 1 repair/length retry call
+        return (
+            float(self.response_groq_timeout_seconds) * (attempts + 1)
+            + float(self.response_max_retry_wait_seconds) * max(1, attempts - 1)
+            + 10.0
+        )
+
+    # Investigation / Response LLM limits (supports Gemini primary + Groq fallback)
+    llm_provider: str = ""
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash-lite"
     groq_model: str = "openai/gpt-oss-20b"
     groq_api_key: str = ""
     investigation_enable_tool_calling: bool = True
@@ -276,9 +294,22 @@ def load_agent_config() -> AgentConfig:
         extra_protected.add(configured_host_ip)
     protected = discover_protected_ips(extra=extra_protected)
 
+    resp_groq_timeout = max(5.0, _env_float("RESPONSE_GROQ_TIMEOUT_SECONDS", min(30.0, max(5.0, float(settings.groq_timeout_seconds)))))
+    resp_groq_retries = max(0, min(4, _env_int("RESPONSE_GROQ_MAX_RETRIES", 2)))
+    resp_max_retry_wait = max(1.0, min(30.0, _env_float("RESPONSE_MAX_RETRY_WAIT_SECONDS", 15.0)))
+    resp_max_tokens = max(800, min(4096, _env_int("RESPONSE_MAX_TOKENS", 2500)))
+    # Node timeout MUST exceed the full Groq retry budget so fallback runs instead of TimeoutError
+    min_resp_node_timeout = (
+        resp_groq_timeout * (resp_groq_retries + 2)
+        + resp_max_retry_wait * max(1, resp_groq_retries)
+        + 15.0
+    )
+    resp_node_timeout = max(min_resp_node_timeout, _env_float("RESPONSE_TIMEOUT_SECONDS", min_resp_node_timeout))
+
     return AgentConfig(
         loop_tick_seconds=max(1.0, _env_float("LOOP_TICK_SECONDS", 1.0)),
         loop_summary_persist_seconds=max(30.0, _env_float("LOOP_SUMMARY_PERSIST_SECONDS", 300.0)),
+        watch_auto_investigate=_env_bool("WATCH_AUTO_INVESTIGATE", False),
         investigation_cooldown_seconds=max(0, _env_int("INVESTIGATION_COOLDOWN_SECONDS", 300)),
         investigation_hourly_budget=max(1, _env_int("INVESTIGATION_HOURLY_BUDGET", 20)),
         ai_per_minute_budget=max(1, _env_int("AI_PER_MINUTE_BUDGET", 10)),
@@ -326,8 +357,15 @@ def load_agent_config() -> AgentConfig:
         lab_vm_criticality_score=_env_float("LAB_VM_CRITICALITY_SCORE", 40.0),
         detection_timeout_seconds=_env_float("DETECTION_TIMEOUT_SECONDS", 15.0),
         groq_timeout_seconds=max(5.0, float(settings.groq_timeout_seconds)),
-        response_timeout_seconds=_env_float("RESPONSE_TIMEOUT_SECONDS", 10.0),
+        response_groq_timeout_seconds=resp_groq_timeout,
+        response_groq_max_retries=resp_groq_retries,
+        response_max_retry_wait_seconds=resp_max_retry_wait,
+        response_max_tokens=resp_max_tokens,
+        response_timeout_seconds=resp_node_timeout,
         verification_timeout_seconds=_env_float("VERIFICATION_TIMEOUT_SECONDS", 20.0),
+        llm_provider=settings.llm_provider,
+        gemini_api_key=settings.gemini_api_key,
+        gemini_model=settings.gemini_model,
         groq_model=settings.groq_model,
         groq_api_key=settings.groq_api_key,
         investigation_enable_tool_calling=_env_bool("INVESTIGATION_ENABLE_TOOL_CALLING", True),

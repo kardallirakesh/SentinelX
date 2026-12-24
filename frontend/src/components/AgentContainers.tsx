@@ -72,11 +72,15 @@ export function IncidentFeedContainer({
   loading,
   pinnedId,
   onPin,
+  onInvestigate,
+  investigateDisabled,
 }: {
   incidents: IncidentFeedItem[];
   loading: boolean;
   pinnedId: string | null;
   onPin: (id: string | null) => void;
+  onInvestigate?: (inc: IncidentFeedItem) => void;
+  investigateDisabled?: boolean;
 }) {
   return (
     <Panel title={`Incident feed (${incidents.length})`}>
@@ -94,7 +98,7 @@ export function IncidentFeedContainer({
                 <th className="py-2 pr-3 font-medium">Rule</th>
                 <th className="py-2 pr-3 font-medium">Source IP</th>
                 <th className="py-2 pr-3 font-medium">Agents</th>
-                <th className="py-2 font-medium text-right">Pin</th>
+                <th className="py-2 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="text-[#D8D8E4]">
@@ -126,8 +130,24 @@ export function IncidentFeedContainer({
                         ))}
                       </div>
                     </td>
-                    <td className="py-2 text-right font-mono text-[11px] text-[#C4B5FD]">
-                      {isPinned ? 'Pinned' : 'View'}
+                    <td className="py-2 text-right font-mono text-[11px]">
+                      <div className="inline-flex items-center gap-2">
+                        {onInvestigate && (
+                          <button
+                            type="button"
+                            disabled={investigateDisabled}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInvestigate(inc);
+                            }}
+                            title={investigateDisabled ? 'Wait for the active scan to finish' : 'Start a scan for this incident'}
+                            className="rounded border border-[#2A2A3A] bg-[#16161F] px-2 py-0.5 text-[10.5px] text-[#C4B5FD] hover:border-[#C4B5FD]/60 disabled:cursor-not-allowed disabled:opacity-40"
+                          >
+                            Investigate
+                          </button>
+                        )}
+                        <span className="text-[#C4B5FD]">{isPinned ? 'Pinned' : 'View'}</span>
+                      </div>
                     </td>
                   </tr>
                 );

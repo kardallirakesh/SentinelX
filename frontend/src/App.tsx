@@ -6,6 +6,7 @@ import { AuthProvider } from './auth/AuthContext';
 import { Shell } from './components/Shell';
 import { AgentsPage } from './pages/AgentsPage';
 import { DashboardPage } from './pages/DashboardPage';
+import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ProtectedRoute } from './pages/ProtectedRoute';
 import { ServerDetailPage, ServersPage } from './pages/ServersPage';
@@ -52,7 +53,7 @@ export default function App() {
         <AuthProvider>
           <BrowserRouter>
             <Routes>
-              <Route path="/login" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/login" element={<LoginPage />} />
               <Route element={<ProtectedRoute />}>
                 <Route element={<Shell />}>
                   <Route path="/dashboard" element={<DashboardPage />} />

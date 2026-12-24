@@ -8,6 +8,7 @@ import os
 import random
 from typing import Any
 
+from app.agents.gemini_client import AsyncGeminiClient, resolve_active_llm
 from app.agents.settings import AgentConfig, load_agent_config
 from app.agents.tools import (
     GROQ_TOOL_SCHEMAS,
@@ -239,9 +240,20 @@ async def _create_completion_async(client: Any, kwargs: dict[str, Any]) -> Any:
         raise
 
 
-async def _call_groq_async(model: str, api_key: str, system_prompt: str, user_prompt: str) -> str:
-    from groq import AsyncGroq
-    client = AsyncGroq(api_key=api_key)
+async def _call_groq_async(
+    model: str,
+    api_key: str,
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    provider: str = "groq",
+    timeout_seconds: float = 45.0,
+) -> str:
+    if provider == "gemini":
+        client: Any = AsyncGeminiClient(api_key=api_key, timeout=timeout_seconds)
+    else:
+        from groq import AsyncGroq
+        client = AsyncGroq(api_key=api_key, timeout=timeout_seconds)
     response = await _create_completion_async(client, {
         "model": model,
         "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
@@ -251,7 +263,7 @@ async def _call_groq_async(model: str, api_key: str, system_prompt: str, user_pr
     })
     text = response.choices[0].message.content
     if not text:
-        raise RuntimeError("Groq returned an empty response")
+        raise RuntimeError(f"{provider.capitalize()} returned an empty response")
     return text
 
 
@@ -265,16 +277,19 @@ async def _call_groq_with_tools(
     server_id: str,
     default_hostname: str | None,
     cfg: AgentConfig,
+    provider: str = "groq",
 ) -> tuple[str, int, str, list[dict[str, Any]]]:
-    """Run bounded read-only AsyncGroq tool calling (max ``cfg.investigation_max_tool_calls``)."""
-    from groq import AsyncGroq
-
+    """Run bounded read-only tool calling (Gemini or Groq, max ``cfg.investigation_max_tool_calls``)."""
     tracker = ToolBudgetTracker(
         max_calls=cfg.investigation_max_tool_calls,
         timeout_seconds=cfg.investigation_tool_timeout_seconds,
         max_bytes=cfg.investigation_tool_max_bytes,
     )
-    client = AsyncGroq(api_key=api_key)
+    if provider == "gemini":
+        client: Any = AsyncGeminiClient(api_key=api_key, timeout=cfg.groq_timeout_seconds)
+    else:
+        from groq import AsyncGroq
+        client = AsyncGroq(api_key=api_key, timeout=cfg.groq_timeout_seconds)
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
@@ -302,22 +317,25 @@ async def _call_groq_with_tools(
         if not tool_calls:
             text = choice_msg.content
             if not text:
-                raise RuntimeError("Groq returned an empty response")
+                raise RuntimeError(f"{provider.capitalize()} returned an empty response")
             if getattr(choice, "finish_reason", None) == "length":
-                raise RuntimeError("Groq output truncated (finish_reason=length)")
+                raise RuntimeError(f"{provider.capitalize()} output truncated (finish_reason=length)")
             return text, tracker.used, ("tool_calling_enabled" if tracker.used else "tool_calling_no_calls"), tracker.calls
 
+        asst_tcs: list[dict[str, Any]] = []
+        for tc in tool_calls:
+            tc_dict: dict[str, Any] = {
+                "id": tc.id,
+                "type": "function",
+                "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+            }
+            if getattr(tc, "extra_content", None) is not None:
+                tc_dict["extra_content"] = tc.extra_content
+            asst_tcs.append(tc_dict)
         messages.append({
             "role": "assistant",
             "content": choice_msg.content or "",
-            "tool_calls": [
-                {
-                    "id": tc.id,
-                    "type": "function",
-                    "function": {"name": tc.function.name, "arguments": tc.function.arguments},
-                }
-                for tc in tool_calls
-            ],
+            "tool_calls": asst_tcs,
         })
         for tc in tool_calls:
             try:
@@ -339,7 +357,7 @@ async def _call_groq_with_tools(
                 "content": json.dumps(tool_result, ensure_ascii=False, default=str),
             })
 
-    raise RuntimeError("Groq investigation exceeded tool calling turn limit")
+    raise RuntimeError(f"{provider.capitalize()} investigation exceeded tool calling turn limit")
 
 
 async def investigate(
@@ -354,11 +372,21 @@ async def investigate(
 ) -> tuple[dict[str, Any], str]:
     cfg = config or load_agent_config()
     active_settings = get_settings()
-    api_key = cfg.groq_api_key if config is not None else active_settings.groq_api_key
-    model_name = cfg.groq_model if config is not None else active_settings.groq_model
-    timeout_seconds = max(0.05, float(cfg.groq_timeout_seconds if config is not None else active_settings.groq_timeout_seconds))
+    src = cfg if config is not None else active_settings
+    active_provider, api_key, model_name = resolve_active_llm(
+        llm_provider=getattr(src, "llm_provider", ""),
+        gemini_api_key=getattr(src, "gemini_api_key", ""),
+        gemini_model=getattr(src, "gemini_model", "gemini-3.5-flash-lite"),
+        groq_api_key=getattr(src, "groq_api_key", ""),
+        groq_model=getattr(src, "groq_model", "openai/gpt-oss-20b"),
+    )
+    timeout_seconds = max(0.05, float(getattr(src, "groq_timeout_seconds", 45.0)))
     if llm_callable is None and not api_key:
-        raise RuntimeError("AI investigation unavailable: GROQ_API_KEY is not configured")
+        raise RuntimeError(
+            "AI investigation unavailable: GEMINI_API_KEY is not configured"
+            if active_provider == "gemini" and getattr(src, "llm_provider", "") == "gemini"
+            else "AI investigation unavailable: GROQ_API_KEY is not configured"
+        )
 
     working_bundle = shrink_evidence_bundle(evidence_bundle, cfg.investigation_max_events, cfg.investigation_raw_msg_max_chars)
     if estimate_tokens(working_bundle) > cfg.investigation_token_budget:
@@ -406,6 +434,7 @@ async def investigate(
                                 server_id=str(server_id),
                                 default_hostname=default_hostname,
                                 cfg=cfg,
+                                provider=active_provider,
                             ),
                             timeout=timeout_seconds,
                         )
@@ -418,7 +447,14 @@ async def investigate(
                         raise
                 else:
                     raw_text = await asyncio.wait_for(
-                        _call_groq_async(model_name, api_key, SYSTEM_INSTRUCTION, user_prompt),
+                        _call_groq_async(
+                            model_name,
+                            api_key,
+                            SYSTEM_INSTRUCTION,
+                            user_prompt,
+                            provider=active_provider,
+                            timeout_seconds=timeout_seconds,
+                        ),
                         timeout=timeout_seconds,
                     )
                 report = validated_report(extract_json(raw_text), model_name)

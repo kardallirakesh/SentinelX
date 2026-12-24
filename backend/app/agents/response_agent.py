@@ -130,7 +130,15 @@ def safety_gate(policy_approved: bool, human_approved: bool, target_is_valid: bo
     return all((policy_approved, human_approved, target_is_valid, target_not_protected, action_is_allowed, not_expired, not_already_executed))
 
 
-def build_idempotency_key(incident_id: str | None, action: str, target_ip: str | None) -> str:
+def build_idempotency_key(
+    incident_id: str | None,
+    action: str,
+    target_ip: str | None,
+    *,
+    scan_id: str | None = None,
+) -> str:
+    if scan_id:
+        return f"{scan_id}:{incident_id or 'none'}:{action}:{target_ip or 'none'}"
     return f"{incident_id or 'none'}:{action}:{target_ip or 'none'}"
 
 

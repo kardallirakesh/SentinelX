@@ -118,9 +118,12 @@ export type ScanAgentState =
 export interface ScanAgentProgress {
   name: ScanAgentName;
   state: ScanAgentState;
+  lifecycleStatus?: string;
   currentStep?: string;
+  skipReason?: string;
   startedAtUtc?: string;
   endedAtUtc?: string;
+  durationMs?: number;
   result?: unknown;
   error?: string;
   responseActionId?: string;
@@ -130,11 +133,18 @@ export interface ScanProgress {
   scanId: string;
   serverId: string;
   windowMinutes: 0 | 5 | 15 | 60;
-  status: 'running' | 'completed' | 'failed';
+  status: 'running' | 'waiting_for_approval' | 'completed' | 'failed' | 'cancelled' | 'expired' | 'interrupted';
+  runKind?: 'scan';
+  seq?: number;
   threatDetected?: boolean;
   noThreatDetected?: boolean;
   agents: ScanAgentProgress[];
   updatedAtUtc?: string;
+  window?: {
+    minutes?: number;
+    start_utc?: string;
+    end_utc?: string;
+  };
 }
 
 export interface Profile {

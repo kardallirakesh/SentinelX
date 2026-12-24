@@ -27,15 +27,28 @@ async def health(db: AsyncSession = Depends(get_db)):
         database = "connected"
     except Exception:
         database = "error"
+    from app.agents.advisory import get_groq_health
+    from app.agents.gemini_client import resolve_active_llm
     settings = get_settings()
+    provider, api_key, model_name = resolve_active_llm(
+        llm_provider=settings.llm_provider,
+        gemini_api_key=settings.gemini_api_key,
+        gemini_model=settings.gemini_model,
+        groq_api_key=settings.groq_api_key,
+        groq_model=settings.groq_model,
+    )
+    ai_health = get_groq_health(configured=bool(api_key))
     return {
         "status": "ok" if database == "connected" else "degraded",
         "database": database,
         "ai": {
-            "provider": "groq",
-            "configured": bool(settings.groq_api_key),
-            "model": settings.groq_model,
-            "apiKeyConfigured": bool(settings.groq_api_key),
+            "provider": provider,
+            "configured": bool(api_key),
+            "model": model_name,
+            "apiKeyConfigured": bool(api_key),
+            "healthStatus": ai_health["status"],
+            "lastCheckedUtc": ai_health["last_checked_utc"],
+            "lastError": ai_health["last_error"],
         },
     }
 
@@ -48,35 +61,69 @@ async def observability_status():
 
 @router.post("/ai/test")
 async def ai_test():
+    from app.agents.advisory import get_groq_health, record_groq_health
+    from app.agents.gemini_client import AsyncGeminiClient, resolve_active_llm
     settings = get_settings()
+    provider, api_key, model_name = resolve_active_llm(
+        llm_provider=settings.llm_provider,
+        gemini_api_key=settings.gemini_api_key,
+        gemini_model=settings.gemini_model,
+        groq_api_key=settings.groq_api_key,
+        groq_model=settings.groq_model,
+    )
     try:
-        if not settings.groq_api_key:
-            raise RuntimeError("Groq API key is not configured")
-        from groq import Groq
+        if not api_key:
+            key_name = "GEMINI_API_KEY" if provider == "gemini" else "GROQ_API_KEY"
+            record_groq_health("unconfigured", error=f"{key_name} is not configured")
+            raise RuntimeError(f"{key_name} is not configured")
         from app.agents.investigation import extract_json
 
-        client = Groq(api_key=settings.groq_api_key)
-        response = client.chat.completions.create(
-            model=settings.groq_model,
-            messages=[{"role": "user", "content": "Return only valid JSON with keys summary and status. Set summary to SentinelX Groq test succeeded and status to ok."}],
-            response_format={"type": "json_object"},
-            temperature=0,
+        if provider == "gemini":
+            client: object = AsyncGeminiClient(api_key=api_key, timeout=15.0, max_retries=0)
+        else:
+            from groq import AsyncGroq
+            client = AsyncGroq(api_key=api_key, timeout=15.0, max_retries=0)
+        response = await asyncio.wait_for(
+            client.chat.completions.create(  # type: ignore[attr-defined]
+                model=model_name,
+                messages=[{"role": "user", "content": f"Return only valid JSON with keys summary and status. Set summary to SentinelX {provider.capitalize()} test succeeded and status to ok."}],
+                response_format={"type": "json_object"},
+                temperature=0,
+                max_tokens=200,
+            ),
+            timeout=15.0,
         )
-        text = response.choices[0].message.content or "{}"
+        text = (response.choices[0].message.content or "{}") if response.choices else "{}"
         report = extract_json(text)
+        record_groq_health("ready")
         return {
             "configured": True,
-            "provider": "groq",
-            "model": settings.groq_model,
+            "provider": provider,
+            "model": model_name,
+            "available": True,
+            "healthStatus": "ready",
             "result": report,
         }
-    except Exception as error:
+    except Exception as exc:
+        st = getattr(exc, "status_code", None)
+        low = str(exc).lower()
+        if not api_key:
+            h_status = "unconfigured"
+        elif st == 401:
+            h_status = "key_invalid"
+        elif st == 429 or "429" in low or "rate limit" in low:
+            h_status = "rate_limited"
+        else:
+            h_status = "unreachable"
+        record_groq_health(h_status, error=str(exc), http_status=st if isinstance(st, int) else None)
         return {
-            "configured": bool(settings.groq_api_key),
-            "provider": "groq",
-            "model": settings.groq_model,
+            "configured": bool(api_key),
+            "provider": provider,
+            "model": model_name,
             "available": False,
-            "error": str(error),
+            "healthStatus": h_status,
+            "lastHealth": get_groq_health(configured=bool(api_key)),
+            "error": str(exc),
         }
 
 
@@ -718,11 +765,16 @@ async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
     ]
     scan.progress = {"agents": agents}
     await db.commit()
+    from app.orchestration.scan import _SCAN_WS_SEQ, next_scan_seq, reset_scan_seq
+    reset_scan_seq(scan.id)
+    init_seq = next_scan_seq(scan.id)
     await dashboard_hub.broadcast_dashboard({
         "type": "scan.updated",
         "timestamp": datetime.utcnow().isoformat() + "Z",
         "data": {
             "scan_id": scan.id,
+            "run_kind": "scan",
+            "seq": init_seq,
             "server_id": server_id,
             "window_minutes": int(window_minutes),
             "status": "running",
@@ -730,11 +782,57 @@ async def start_scan(payload: dict, db: AsyncSession = Depends(get_db)):
         },
     })
     scan_task_manager.start_scan(scan.id, server_id, lambda sid=scan.id: run_scan(sid))
-    return {"scan_id": scan.id}
+    return {
+        "scan_id": scan.id,
+        "scanId": scan.id,
+        "serverId": server_id,
+        "windowMinutes": int(window_minutes),
+        "status": "running",
+        "run_kind": "scan",
+        "seq": init_seq,
+        "agents": agents,
+    }
+
+
+@router.get("/scans/active")
+async def get_active_scan(server_id: str, db: AsyncSession = Depends(get_db)):
+    from app.orchestration.scan import _SCAN_WS_SEQ
+    result = await db.execute(
+        select(Scan)
+        .where(Scan.server_id == server_id, Scan.status.in_(["running", "waiting_for_approval"]))
+        .order_by(Scan.updated_at.desc())
+        .limit(1)
+    )
+    scan = result.scalar_one_or_none()
+    if scan is None:
+        return {"scan": None}
+    prog = dict(scan.progress or {})
+    return {
+        "scan": {
+            "scanId": scan.id,
+            "serverId": scan.server_id,
+            "windowMinutes": scan.window_minutes,
+            "status": scan.status,
+            "run_kind": "scan",
+            "seq": _SCAN_WS_SEQ.get(scan.id, 0),
+            "threatDetected": prog.get("threatDetected"),
+            "noThreatDetected": prog.get("noThreatDetected"),
+            "agents": prog.get("agents", []),
+            "updatedAtUtc": scan.updated_at.isoformat() + "Z",
+            "window": prog.get("window"),
+            "agentStatuses": prog.get("agentStatuses", {}),
+            "agentExecutionTimes": prog.get("agentExecutionTimes", {}),
+            "executionTrace": prog.get("executionTrace", []),
+            "waitingSeconds": prog.get("waitingSeconds", 0.0),
+            "integrityResult": prog.get("integrityAudit"),
+            "finalSummary": prog.get("finalSummary"),
+        }
+    }
 
 
 @router.get("/scans/{scan_id}")
 async def get_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
+    from app.orchestration.scan import _SCAN_WS_SEQ
     scan = await db.get(Scan, scan_id)
     if scan is None:
         raise error("scan_not_found", "Scan not found", 404)
@@ -744,6 +842,8 @@ async def get_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
         "serverId": scan.server_id,
         "windowMinutes": scan.window_minutes,
         "status": scan.status,
+        "run_kind": "scan",
+        "seq": _SCAN_WS_SEQ.get(scan.id, 0),
         "threatDetected": prog.get("threatDetected"),
         "noThreatDetected": prog.get("noThreatDetected"),
         "agents": prog.get("agents", []),
@@ -775,11 +875,15 @@ async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
     }
     await db.commit()
     scan_task_manager.cancel_scan(scan.id)
+    from app.orchestration.scan import next_scan_seq
+    cancel_seq = next_scan_seq(scan.id)
     await dashboard_hub.broadcast_dashboard({
         "type": "scan.updated",
         "timestamp": scan.updated_at.isoformat() + "Z",
         "data": {
             "scan_id": scan.id,
+            "run_kind": "scan",
+            "seq": cancel_seq,
             "server_id": scan.server_id,
             "window_minutes": scan.window_minutes,
             "status": "cancelled",
@@ -787,7 +891,7 @@ async def cancel_scan(scan_id: str, db: AsyncSession = Depends(get_db)):
             "agents": scan.progress.get("agents", []),
         },
     })
-    return {"scan_id": scan.id, "status": "cancelled"}
+    return {"scan_id": scan.id, "status": "cancelled", "run_kind": "scan", "seq": cancel_seq}
 
 
 # --- Continuous 24/7 Five-Agent Live Loop controls ---

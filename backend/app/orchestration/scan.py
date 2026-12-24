@@ -35,7 +35,12 @@ from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from app.agents.advisory import generate_response_suggestions, verify_response_advice, verify_response_v1_to_v6
+from app.agents.advisory import (
+    build_manual_review_fallback,
+    generate_response_suggestions,
+    verify_response_advice,
+    verify_response_v1_to_v6,
+)
 from app.agents.detection_agent import DetectionOutput, detect_window_findings
 from app.agents.integrity import run_integrity_audit
 from app.agents.investigation_agent import InvestigationInput, run_investigation
@@ -287,18 +292,81 @@ def _build_agents_list(
     return out
 
 
+_SCAN_WS_SEQ: dict[str, int] = {}
+
+
+def next_scan_seq(scan_id: str) -> int:
+    val = _SCAN_WS_SEQ.get(scan_id, 0) + 1
+    _SCAN_WS_SEQ[scan_id] = val
+    return val
+
+
+def reset_scan_seq(scan_id: str) -> None:
+    _SCAN_WS_SEQ.pop(scan_id, None)
+
+
+def build_initial_scan_state(
+    scan_id: str,
+    server_id: str,
+    window_minutes: int,
+    started_iso: str | None = None,
+) -> ScanState:
+    """Build a completely fresh, zero-carryover initial ScanState for one unique scan."""
+    return {
+        "scan_id": scan_id,
+        "agent_id": None,
+        "hostname": None,
+        "server_id": server_id,
+        "window": {"minutes": int(window_minutes)},
+        "scan_started_at": started_iso or _utcnow_iso(),
+        "scan_completed_at": None,
+        "telemetry_snapshot": {},
+        "collected_events": {},
+        "detection_findings": [],
+        "detected_threats": False,
+        "incident_id": None,
+        "investigation_result": None,
+        "risk_score": 0.0,
+        "response_decision": None,
+        "approval_status": None,
+        "approval_record": None,
+        "verification_result": None,
+        "integrity_result": None,
+        "final_scan_summary": None,
+        "agent_statuses": {ag: "PENDING" for ag in SCAN_AGENTS},
+        "agent_execution_times": {},
+        "errors": [],
+        "execution_trace": [],
+        "executed_actions": [],
+        "idempotency_keys": [],
+        "waiting_seconds": 0.0,
+        "cancel_requested": False,
+        "upstream_failed": False,
+    }
+
+
 async def broadcast_scan(
     scan_id: str,
     status: str,
     agents: list[dict[str, Any]],
     *,
     force: bool = False,
+    active_agent: str | None = None,
     **extra: Any,
-) -> None:
+) -> int:
+    seq = next_scan_seq(scan_id)
     payload = {
         "type": "scan.updated",
         "timestamp": _utcnow_iso(),
-        "data": {"scan_id": scan_id, "status": status, "agents": agents, **extra},
+        "data": {
+            "scan_id": scan_id,
+            "run_kind": "scan",
+            "seq": seq,
+            "status": status,
+            "agent": active_agent,
+            "agents": agents,
+            **extra,
+        },
     }
     await scan_task_manager.ws_coalescer.send(
         scan_id,
@@ -306,6 +374,7 @@ async def broadcast_scan(
         dashboard_hub.broadcast_dashboard,
         force=force,
     )
+    return seq
 
 
 async def update_scan_record(scan_id: str, status: str, progress: dict[str, Any]) -> None:
@@ -519,6 +588,7 @@ async def _persist_compact_progress(
     steps: dict[str, str] | None = None,
     errors_map: dict[str, str] | None = None,
     skip_reasons: dict[str, str] | None = None,
+    active_agent: str | None = None,
     force_ws: bool = False,
 ) -> list[dict[str, Any]]:
     statuses = dict(state.get("agent_statuses") or {})
@@ -526,7 +596,7 @@ async def _persist_compact_progress(
     merged_skips = {**_collect_skip_reasons(state), **(skip_reasons or {})}
     merged_steps = dict(steps or {})
     for ag, r in merged_skips.items():
-        if statuses.get(ag) == "SKIPPED" and ag not in merged_steps:
+        if statuses.get(ag) in {"SKIPPED", "NOT_APPLICABLE"} and ag not in merged_steps:
             merged_steps[ag] = r
     agents = _build_agents_list(
         statuses,
@@ -540,8 +610,8 @@ async def _persist_compact_progress(
     threat = bool(state.get("detected_threats"))
     prog: dict[str, Any] = {
         "agents": agents,
-        "threatDetected": threat if "detection" in statuses else None,
-        "noThreatDetected": (not threat) if "detection" in statuses else None,
+        "threatDetected": threat if statuses.get("detection") in {"COMPLETED", "FAILED"} else None,
+        "noThreatDetected": (not threat) if statuses.get("detection") in {"COMPLETED", "FAILED"} else None,
         "agentStatuses": statuses,
         "agentExecutionTimes": timings,
         "executionTrace": list(state.get("execution_trace") or [])[-40:],
@@ -558,8 +628,11 @@ async def _persist_compact_progress(
         status,
         agents,
         force=force_ws,
-        threat_detected=threat if "detection" in statuses else None,
-        no_threat_detected=(not threat) if "detection" in statuses else None,
+        active_agent=active_agent,
+        server_id=state.get("server_id"),
+        window_minutes=(state.get("window") or {}).get("minutes"),
+        threat_detected=prog["threatDetected"],
+        no_threat_detected=prog["noThreatDetected"],
         agent_statuses=statuses,
         agent_execution_times=timings,
         waiting_seconds=round(float(state.get("waiting_seconds") or 0.0), 3),
@@ -634,12 +707,26 @@ def _build_node_wrapper(
         started_iso = started_dt.isoformat() + "Z"
         t0 = time.perf_counter()
 
-        # Emit single lightweight RUNNING transition (no DB rewrite storm)
-        await dashboard_hub.broadcast_dashboard({
-            "type": "agent.stage",
-            "timestamp": started_iso,
-            "data": {"scan_id": scan_id, "agent": ag_id, "node": node_name, "status": "RUNNING", "started_at": started_iso},
-        })
+        # Emit scoped scan.updated RUNNING transition with monotonic seq (strictly tied to scan_id)
+        running_statuses = {**(state.get("agent_statuses") or {}), ag_id: "RUNNING"}
+        running_timings = {
+            **(state.get("agent_execution_times") or {}),
+            ag_id: {"started_at": started_iso},
+        }
+        running_state: ScanState = {
+            **state,
+            "agent_statuses": running_statuses,
+            "agent_execution_times": running_timings,
+        }
+        await _persist_compact_progress(
+            scan_id,
+            "running",
+            running_state,
+            extra_results=_extract_existing_results_from_state(state),
+            steps={ag_id: f"Running {node_name}…"},
+            active_agent=ag_id,
+            force_ws=True,
+        )
 
         try:
             updates = await asyncio.wait_for(work_fn(state), timeout=max(0.1, float(timeout_seconds)))
@@ -666,6 +753,7 @@ def _build_node_wrapper(
             updates["agent_statuses"] = merged_statuses
             updates["agent_execution_times"] = merged_timings
             updates["execution_trace"] = [_trace_entry(state, node_name, "started")] + trace_items
+            step_note = updates.get("_step_note")
 
             inc_id = incident_id_getter(state, updates) if incident_id_getter else state.get("incident_id")
             if inc_id:
@@ -673,7 +761,7 @@ def _build_node_wrapper(
                     incident_id=inc_id,
                     agent_name=ag_id,
                     status=_map_status_to_ui(node_status),
-                    step=(updates.get("_step_note") or f"{node_name} {node_status.lower()}"),
+                    step=(step_note or f"{node_name} {node_status.lower()}"),
                     input_data={"scan_id": scan_id, "node": node_name},
                     output_data=updates.get("_run_output"),
                     started_at=started_dt,
@@ -682,6 +770,25 @@ def _build_node_wrapper(
             # Strip private non-state scratch keys before returning to LangGraph
             updates.pop("_step_note", None)
             updates.pop("_run_output", None)
+
+            # Broadcast node completion with monotonic seq & exact duration_ms
+            post_state: ScanState = {
+                **state,
+                **updates,
+                "agent_statuses": merged_statuses,
+                "agent_execution_times": merged_timings,
+                "execution_trace": list(state.get("execution_trace") or []) + list(updates.get("execution_trace") or []),
+            }
+            next_scan_status = "waiting_for_approval" if node_status == "WAITING_FOR_APPROVAL" else "running"
+            await _persist_compact_progress(
+                scan_id,
+                next_scan_status,
+                post_state,
+                extra_results=_extract_existing_results_from_state(post_state),
+                steps={ag_id: str(step_note)} if step_note else None,
+                active_agent=ag_id,
+                force_ws=True,
+            )
             return updates
 
         except asyncio.TimeoutError:
@@ -689,7 +796,7 @@ def _build_node_wrapper(
             ended_iso = _utcnow_iso()
             err = f"{node_name} timed out after {timeout_seconds:.1f}s"
             logger.error("scan_id=%s agent=%s node=%s status=FAILED duration_ms=%.2f error=%s", scan_id, ag_id, node_name, duration_ms, err)
-            return {
+            fail_updates: dict[str, Any] = {
                 "agent_statuses": {ag_id: "FAILED"},
                 "agent_execution_times": {ag_id: {"started_at": started_iso, "ended_at": ended_iso, "duration_ms": duration_ms}},
                 "errors": [err],
@@ -699,12 +806,28 @@ def _build_node_wrapper(
                     _trace_entry(state, node_name, "failed", error=err, duration_ms=duration_ms),
                 ],
             }
+            fail_state: ScanState = {
+                **state,
+                "agent_statuses": {**(state.get("agent_statuses") or {}), ag_id: "FAILED"},
+                "agent_execution_times": {**(state.get("agent_execution_times") or {}), ag_id: {"started_at": started_iso, "ended_at": ended_iso, "duration_ms": duration_ms}},
+                "upstream_failed": True,
+            }
+            await _persist_compact_progress(
+                scan_id,
+                "running",
+                fail_state,
+                extra_results=_extract_existing_results_from_state(fail_state),
+                errors_map={ag_id: err},
+                active_agent=ag_id,
+                force_ws=True,
+            )
+            return fail_updates
         except Exception as exc:
             duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             ended_iso = _utcnow_iso()
             err = f"{node_name} failed: {exc}"
             logger.exception("scan_id=%s agent=%s node=%s status=FAILED duration_ms=%.2f", scan_id, ag_id, node_name, duration_ms)
-            return {
+            fail_updates = {
                 "agent_statuses": {ag_id: "FAILED"},
                 "agent_execution_times": {ag_id: {"started_at": started_iso, "ended_at": ended_iso, "duration_ms": duration_ms}},
                 "errors": [err],
@@ -714,6 +837,22 @@ def _build_node_wrapper(
                     _trace_entry(state, node_name, "failed", error=err, duration_ms=duration_ms),
                 ],
             }
+            fail_state = {
+                **state,
+                "agent_statuses": {**(state.get("agent_statuses") or {}), ag_id: "FAILED"},
+                "agent_execution_times": {**(state.get("agent_execution_times") or {}), ag_id: {"started_at": started_iso, "ended_at": ended_iso, "duration_ms": duration_ms}},
+                "upstream_failed": True,
+            }
+            await _persist_compact_progress(
+                scan_id,
+                "running",
+                fail_state,
+                extra_results=_extract_existing_results_from_state(fail_state),
+                errors_map={ag_id: err},
+                active_agent=ag_id,
+                force_ws=True,
+            )
+            return fail_updates
 
     return wrapped
 
@@ -956,176 +1095,248 @@ def build_scan_graph(
             "_run_output": inv_rep,
         }
 
-    # 4. Bouncer (Response policy — never calls LLM, never blocks without approval)
+    # 4. Bouncer (Response policy + layered Groq advisory — never blocks without approval, never fails scan)
     async def _bouncer_work(state: ScanState) -> dict[str, Any]:
+        scan_id = state.get("scan_id", "unknown")
         findings = list(state.get("detection_findings") or [])
         top_finding = max(findings, key=lambda f: float(f.get("risk_score") or 0)) if findings else {}
-        inv_report = state.get("investigation_result")
+        inv_report_raw = state.get("investigation_result")
         inv_status = (state.get("agent_statuses") or {}).get("investigation")
+        inv_unavailable = (inv_status == "FAILED") or not isinstance(inv_report_raw, dict)
+        inv_report = inv_report_raw if isinstance(inv_report_raw, dict) else {}
         snap = state.get("telemetry_snapshot") or {}
         server_info = snap.get("server") or {}
         server_ips = [server_info["ip"]] if server_info.get("ip") else []
         inc_id = state.get("incident_id")
 
-        # If Detective failed, NEVER propose an automatic block — escalate to human!
-        if inv_status == "FAILED" or not isinstance(inv_report, dict):
-            out = BouncerOutput(
-                decision="ESCALATE_TO_HUMAN",
-                recommendation="escalate_to_human",
-                selected_action="escalate_to_human",
-                target_ip=top_finding.get("source_ip"),
-                policy_error="investigation_failed",
-                reason="Detective failed or was unavailable; escalated to human with no automated block.",
-                permitted=False,
-            )
-            return {
-                "response_decision": out.model_dump(),
-                "agent_statuses": {"response": "COMPLETED"},
-                "_next_after_bouncer": "no_action",
-                "_step_note": "Escalated to human (no block)",
-                "_run_output": out.model_dump(),
-            }
+        try:
+            source_ip = top_finding.get("source_ip")
+            rel_ids = list(top_finding.get("evidence_event_ids") or [])
+            rel_events: list[dict[str, Any]] = []
+            try:
+                async with SessionLocal() as session:
+                    rel_events = await _load_events_by_ids(session, state["server_id"], rel_ids, limit=100)
+            except Exception:
+                logger.exception("scan_id=%s response failed loading evidence events; continuing with finding only", scan_id)
 
-        source_ip = top_finding.get("source_ip")
-        rel_ids = list(top_finding.get("evidence_event_ids") or [])
-        async with SessionLocal() as session:
-            rel_events = await _load_events_by_ids(session, state["server_id"], rel_ids, limit=100)
-        incident_ips = list({str(e.get("source_ip")) for e in rel_events if e.get("source_ip")})
-        prior_ok = sum(1 for e in rel_events if e.get("type") == "ssh_auth_success" and source_ip and e.get("source_ip") == source_ip)
-        rec = str(inv_report.get("recommendation") or "none")
-        ev_ok = bool(inv_report.get("evidence_sufficient_for_response", False)) and not bool(inv_report.get("low_evidence", False))
+            incident_ips = list({str(e.get("source_ip")) for e in rel_events if e.get("source_ip")})
+            prior_ok = sum(1 for e in rel_events if e.get("type") == "ssh_auth_success" and source_ip and e.get("source_ip") == source_ip)
+            bash_script = str(inv_report.get("suggested_bash_script") or "")
 
-        resp = run_response(
-            ResponseInput(
-                recommendation=rec,
-                source_ip=source_ip,
-                server_ips=server_ips,
-                incident_event_ips=incident_ips,
-                risk_score=float(state.get("risk_score") or 0.0),
-                confidence=float(inv_report.get("confidence") or 0.0),
-                evidence_sufficient_for_response=ev_ok,
-                prior_successful_logins=prior_ok,
-                incident_id=inc_id,
-                duration_seconds=cfg.block_duration_seconds,
-                vm_supports_block=VM_SUPPORTS_BLOCK_IP,
-            ),
-            config=cfg,
-        )
+            # If Investigation failed or is missing, NEVER propose a block — escalate & still produce advice from Detection + playbook
+            if inv_unavailable:
+                pol_decision = "ESCALATE_TO_HUMAN"
+                pol_reason = "Investigation was unavailable or failed; no automated block proposed."
+                ai_suggestions: dict[str, Any] | None = None
+                if llm_callable is None:
+                    ai_suggestions = await generate_response_suggestions(
+                        finding=top_finding,
+                        investigation_report=None,
+                        policy_decision=pol_decision,
+                        policy_reason=pol_reason,
+                        server_info=server_info,
+                        events=rel_events,
+                        config=cfg,
+                        use_playbook_fallback=True,
+                    )
+                fallback_tag = f" ({ai_suggestions.get('label')})" if (isinstance(ai_suggestions, dict) and ai_suggestions.get("degraded")) else ""
+                out = BouncerOutput(
+                    decision=pol_decision,
+                    recommendation="escalate_to_human",
+                    selected_action="escalate_to_human",
+                    target_ip=source_ip,
+                    policy_error="investigation_failed",
+                    reason=pol_reason + fallback_tag,
+                    permitted=False,
+                    suggested_bash_script=bash_script,
+                    ai_suggestions=ai_suggestions,
+                )
+                return {
+                    "response_decision": out.model_dump(),
+                    "agent_statuses": {"response": "COMPLETED"},
+                    "_next_after_bouncer": "no_action",
+                    "_step_note": f"Escalated to human (no block){fallback_tag}",
+                    "_run_output": out.model_dump(),
+                }
 
-        # Call Groq for attack-specific guidance & script safety review (advisory only, never auto-executed)
-        bash_script = str(inv_report.get("suggested_bash_script") or "")
-        prelim_decision = (
-            "RESPOND_WITH_APPROVAL"
-            if (resp.permitted and rec == "block_ip" and source_ip)
-            else "ESCALATE_TO_HUMAN"
-            if (rec == "escalate_to_human" or resp.selected_action == "escalate_to_human")
-            else "COLLECT_MORE_EVIDENCE"
-            if (rec == "recommend_manual_action" or resp.selected_action == "recommend_manual_action")
-            else "NO_ACTION"
-        )
-        ai_suggestions: dict[str, Any] | None = None
-        if llm_callable is None:
-            ai_suggestions = await generate_response_suggestions(
-                finding=top_finding,
-                investigation_report=inv_report,
-                policy_decision=prelim_decision,
-                policy_reason=str(resp.policy_error or inv_report.get("recommendation_reason") or ""),
-                server_info=server_info,
-                events=rel_events,
+            rec = str(inv_report.get("recommendation") or "none")
+            ev_ok = bool(inv_report.get("evidence_sufficient_for_response", False)) and not bool(inv_report.get("low_evidence", False))
+
+            resp = run_response(
+                ResponseInput(
+                    recommendation=rec,
+                    source_ip=source_ip,
+                    server_ips=server_ips,
+                    incident_event_ips=incident_ips,
+                    risk_score=float(state.get("risk_score") or 0.0),
+                    confidence=float(inv_report.get("confidence") or 0.0),
+                    evidence_sufficient_for_response=ev_ok,
+                    prior_successful_logins=prior_ok,
+                    incident_id=inc_id,
+                    duration_seconds=cfg.block_duration_seconds,
+                    vm_supports_block=VM_SUPPORTS_BLOCK_IP,
+                ),
                 config=cfg,
-                use_playbook_fallback=True,
             )
 
-        # Blocks ALWAYS require human approval + valid allowlisted non-protected target
-        if resp.permitted and rec == "block_ip" and source_ip:
-            idem_key = f"{state['scan_id']}:block_ip:{source_ip}"
-            action_id: str | None = None
-            async with SessionLocal() as session:
-                existing_act = (await session.execute(
-                    select(ResponseAction).where(
-                        ResponseAction.incident_id == inc_id,
-                        ResponseAction.type == "block_ip",
-                        ResponseAction.target_ip == source_ip,
-                        ResponseAction.status.in_(["proposed", "approved", "executed"]),
-                    )
-                )).scalar_one_or_none()
-                if existing_act is not None:
-                    action_id = existing_act.id
-                else:
-                    inc = await session.get(Incident, inc_id) if inc_id else None
-                    if inc is not None:
-                        inc.status = "awaiting_approval"
-                    new_act = ResponseAction(
-                        incident_id=inc_id,
-                        type="block_ip",
-                        target_ip=source_ip,
-                        duration=resp.duration_seconds,
-                        status="proposed",
-                        expires_at=_utcnow() + timedelta(seconds=cfg.approval_expiry_seconds),
-                    )
-                    session.add(new_act)
-                    await session.commit()
-                    action_id = new_act.id
+            prelim_decision = (
+                "RESPOND_WITH_APPROVAL"
+                if (resp.permitted and rec == "block_ip" and source_ip)
+                else "ESCALATE_TO_HUMAN"
+                if (rec == "escalate_to_human" or resp.selected_action == "escalate_to_human")
+                else "COLLECT_MORE_EVIDENCE"
+                if (rec == "recommend_manual_action" or resp.selected_action == "recommend_manual_action")
+                else "NO_ACTION"
+            )
+            policy_reason_txt = str(resp.policy_error or inv_report.get("recommendation_reason") or "")
+            if not VM_SUPPORTS_BLOCK_IP and not policy_reason_txt:
+                policy_reason_txt = "Remote VM does not support block_ip."
 
-            await cp.link_action_to_scan(action_id, state["scan_id"], inc_id)
+            ai_suggestions = None
+            if llm_callable is None:
+                ai_suggestions = await generate_response_suggestions(
+                    finding=top_finding,
+                    investigation_report=inv_report,
+                    policy_decision=prelim_decision,
+                    policy_reason=policy_reason_txt,
+                    server_info=server_info,
+                    events=rel_events,
+                    config=cfg,
+                    use_playbook_fallback=True,
+                )
+
+            is_degraded = isinstance(ai_suggestions, dict) and bool(ai_suggestions.get("degraded"))
+            degraded_tag = f" · {ai_suggestions.get('label', 'Fallback advice')}" if is_degraded else ""
+
+            # Blocks ALWAYS require human approval + valid allowlisted non-protected target
+            if resp.permitted and rec == "block_ip" and source_ip:
+                idem_key = f"{scan_id}:block_ip:{source_ip}"
+                action_id: str | None = None
+                try:
+                    async with SessionLocal() as session:
+                        existing_act = (await session.execute(
+                            select(ResponseAction).where(
+                                ResponseAction.incident_id == inc_id,
+                                ResponseAction.type == "block_ip",
+                                ResponseAction.target_ip == source_ip,
+                                ResponseAction.status.in_(["proposed", "approved", "executed"]),
+                            )
+                        )).scalar_one_or_none()
+                        if existing_act is not None:
+                            action_id = existing_act.id
+                        else:
+                            inc = await session.get(Incident, inc_id) if inc_id else None
+                            if inc is not None:
+                                inc.status = "awaiting_approval"
+                            new_act = ResponseAction(
+                                incident_id=inc_id,
+                                type="block_ip",
+                                target_ip=source_ip,
+                                duration=resp.duration_seconds,
+                                status="proposed",
+                                expires_at=_utcnow() + timedelta(seconds=cfg.approval_expiry_seconds),
+                            )
+                            session.add(new_act)
+                            await session.commit()
+                            action_id = new_act.id
+                    if action_id:
+                        await cp.link_action_to_scan(action_id, scan_id, inc_id)
+                except Exception:
+                    logger.exception("scan_id=%s failed persisting ResponseAction; continuing with advice only", scan_id)
+                    action_id = None
+
+                if action_id:
+                    out = BouncerOutput(
+                        decision="RESPOND_WITH_APPROVAL",
+                        recommendation="block_ip",
+                        selected_action="block_ip",
+                        target_ip=source_ip,
+                        duration_seconds=resp.duration_seconds,
+                        approval_expiry_seconds=cfg.approval_expiry_seconds,
+                        utility=resp.utility,
+                        utility_table=resp.utility_table,
+                        collateral_score=resp.collateral_score,
+                        reason=f"Policy allows temporary SSH block pending explicit human approval.{degraded_tag}",
+                        permitted=True,
+                        idempotency_key=idem_key,
+                        action_id=action_id,
+                        suggested_bash_script=bash_script,
+                        ai_suggestions=ai_suggestions,
+                    )
+                    return {
+                        "response_decision": out.model_dump(),
+                        "_response_action_id": action_id,
+                        "idempotency_keys": [idem_key],
+                        "approval_status": "WAITING_FOR_APPROVAL",
+                        "agent_statuses": {"response": "WAITING_FOR_APPROVAL"},
+                        "_next_after_bouncer": "needs_approval",
+                        "_step_note": f"Awaiting human approval{degraded_tag}",
+                        "_run_output": out.model_dump(),
+                    }
+
+            if rec == "escalate_to_human" or resp.selected_action == "escalate_to_human":
+                decision, step_note = "ESCALATE_TO_HUMAN", "Escalated for human review"
+            elif rec == "recommend_manual_action" or resp.selected_action == "recommend_manual_action":
+                decision, step_note = "COLLECT_MORE_EVIDENCE", "Manual review / more evidence recommended"
+            else:
+                decision, step_note = "NO_ACTION", "No defensive action required"
+
+            reason = policy_reason_txt or "No disruptive action justified by policy."
+            if is_degraded:
+                reason = f"{reason} ({ai_suggestions.get('label', 'fallback')}: {ai_suggestions.get('degraded_reason') or 'AI unavailable'})"
+                step_note = f"{step_note}{degraded_tag}"
+
+            base_idem = resp.idempotency_key or f"none:{source_ip or 'none'}"
             out = BouncerOutput(
-                decision="RESPOND_WITH_APPROVAL",
-                recommendation="block_ip",
-                selected_action="block_ip",
+                decision=decision,
+                recommendation=rec,
+                selected_action=resp.selected_action,
                 target_ip=source_ip,
-                duration_seconds=resp.duration_seconds,
-                approval_expiry_seconds=cfg.approval_expiry_seconds,
                 utility=resp.utility,
                 utility_table=resp.utility_table,
                 collateral_score=resp.collateral_score,
-                reason="Policy allows temporary SSH block pending explicit human approval.",
-                permitted=True,
-                idempotency_key=idem_key,
-                action_id=action_id,
+                policy_error=resp.policy_error,
+                reason=reason,
+                permitted=False,
+                idempotency_key=f"{scan_id}:{base_idem}",
                 suggested_bash_script=bash_script,
                 ai_suggestions=ai_suggestions,
             )
             return {
                 "response_decision": out.model_dump(),
-                "_response_action_id": action_id,
-                "idempotency_keys": [idem_key],
-                "approval_status": "WAITING_FOR_APPROVAL",
-                "agent_statuses": {"response": "WAITING_FOR_APPROVAL"},
-                "_next_after_bouncer": "needs_approval",
-                "_step_note": "Awaiting human approval",
+                "agent_statuses": {"response": "COMPLETED"},
+                "_next_after_bouncer": "no_action",
+                "_step_note": step_note,
                 "_run_output": out.model_dump(),
             }
-
-        if rec == "escalate_to_human" or resp.selected_action == "escalate_to_human":
-            decision, step_note = "ESCALATE_TO_HUMAN", "Escalated for human review"
-        elif rec == "recommend_manual_action" or resp.selected_action == "recommend_manual_action":
-            decision, step_note = "COLLECT_MORE_EVIDENCE", "Manual review / more evidence recommended"
-        else:
-            decision, step_note = "NO_ACTION", "No defensive action required"
-
-        reason = resp.policy_error or str(inv_report.get("recommendation_reason") or "") or "No disruptive action justified by policy."
-        out = BouncerOutput(
-            decision=decision,
-            recommendation=rec,
-            selected_action=resp.selected_action,
-            target_ip=source_ip,
-            utility=resp.utility,
-            utility_table=resp.utility_table,
-            collateral_score=resp.collateral_score,
-            policy_error=resp.policy_error,
-            reason=reason,
-            permitted=False,
-            idempotency_key=resp.idempotency_key,
-            suggested_bash_script=bash_script,
-            ai_suggestions=ai_suggestions,
-        )
-        return {
-            "response_decision": out.model_dump(),
-            "agent_statuses": {"response": "COMPLETED"},
-            "_next_after_bouncer": "no_action",
-            "_step_note": step_note,
-            "_run_output": out.model_dump(),
-        }
+        except Exception as exc:
+            logger.exception("scan_id=%s response node final guard caught unexpected error", scan_id)
+            manual_adv = build_manual_review_fallback(
+                top_finding,
+                inv_report,
+                reason=f"Unexpected response error: {exc}",
+                model="deterministic",
+                policy_decision="ESCALATE_TO_HUMAN",
+                policy_reason="Internal error prevented automated policy/AI guidance; no block proposed.",
+            )
+            out = BouncerOutput(
+                decision="ESCALATE_TO_HUMAN",
+                recommendation="escalate_to_human",
+                selected_action="escalate_to_human",
+                target_ip=top_finding.get("source_ip") if isinstance(top_finding, dict) else None,
+                policy_error=str(exc)[:200],
+                reason=f"Manual review fallback (not AI advice): {str(exc)[:200]}",
+                permitted=False,
+                suggested_bash_script=str(inv_report.get("suggested_bash_script") or ""),
+                ai_suggestions=manual_adv,
+            )
+            return {
+                "response_decision": out.model_dump(),
+                "agent_statuses": {"response": "COMPLETED"},
+                "_next_after_bouncer": "no_action",
+                "_step_note": "Manual review (fallback)",
+                "_run_output": out.model_dump(),
+            }
 
     # --- Human approval interrupt node (durable across backend restarts!) ---
     async def node_wait_for_approval(state: ScanState) -> dict[str, Any]:
@@ -1141,6 +1352,7 @@ def build_scan_graph(
             {**state, "agent_statuses": {**(state.get("agent_statuses") or {}), "response": "WAITING_FOR_APPROVAL"}},
             extra_results=_extract_existing_results_from_state(state),
             steps={"response": "Human approval required"},
+            active_agent="response",
             force_ws=True,
         )
         await dashboard_hub.broadcast_dashboard({
@@ -1582,21 +1794,7 @@ async def run_scan(
         window_minutes = int(scan.window_minutes)
 
     started_iso = _utcnow_iso()
-    initial_state: ScanState = {
-        "scan_id": scan_id,
-        "server_id": server_id,
-        "window": {"minutes": window_minutes},
-        "scan_started_at": started_iso,
-        "agent_statuses": {ag: "PENDING" for ag in SCAN_AGENTS},
-        "agent_execution_times": {},
-        "errors": [],
-        "execution_trace": [],
-        "executed_actions": [],
-        "idempotency_keys": [],
-        "waiting_seconds": 0.0,
-        "cancel_requested": False,
-        "upstream_failed": False,
-    }
+    initial_state = build_initial_scan_state(scan_id, server_id, window_minutes, started_iso)
     graph = build_scan_graph(config=config, checkpointer=checkpointer, llm_callable=llm_callable)
     thread_cfg = {"configurable": {"thread_id": scan_id}}
     return await graph.ainvoke(initial_state, config=thread_cfg)

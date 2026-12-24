@@ -514,12 +514,9 @@ class FiveAgentLoopManager:
         await dashboard_hub.broadcast_dashboard({"type": msg_type, "timestamp": _iso(), "data": data})
 
     async def _broadcast_stage(self, server_id: str, stage: str, state: str, **extra: Any) -> None:
-        await self._broadcast_coalesced(
-            "agent.stage",
-            server_id,
-            {"server_id": server_id, "stage": stage, "state": state, **extra},
-            force=state in {"completed", "failed", "queued", "skipped"},
-        )
+        # Strict isolation: 24/7 watch NEVER emits scan.updated, agent.run or agent.stage
+        # so manual scan cards never flicker from background watch cycles.
+        return None
 
     async def expire_stale_approvals(self) -> int:
         """Mark pending ResponseAction proposals past ``expires_at`` as ``expired``."""
@@ -977,6 +974,9 @@ class FiveAgentLoopManager:
             sev_rank = {"informational": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
             for finding in findings:
                 inc_id, is_new = await self._upsert_incident(server_id, finding, monitoring)
+                if not cfg.watch_auto_investigate:
+                    # Incident persisted for Incident Feed & strip count only; never triggers AI or cards automatically
+                    continue
                 ev_count = len(finding.get("evidence_event_ids") or [])
                 cur_sev = sev_rank.get(str(finding.get("severity") or "low").lower(), 1)
                 if not is_new:
@@ -1133,7 +1133,8 @@ class FiveAgentLoopManager:
                 "tick_at_utc": now_iso,
             }
             self._live_status[server_id] = status
-            await self._broadcast_coalesced("loop.tick", server_id, status)
+            watch_payload = {**status, "run_kind": "watch"}
+            await self._broadcast_coalesced("watch.tick", server_id, watch_payload)
             return status
         except Exception as exc:
             logger.exception("Watch cycle failed for server %s", server_id)

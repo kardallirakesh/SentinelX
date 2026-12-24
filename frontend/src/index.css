@@ -132,14 +132,126 @@ textarea {
   background-size: 64px 64px;
 }
 
-.scan-line {
-  animation: sentinelx-scan-line 1.4s linear infinite;
-  box-shadow: 0 0 10px currentColor;
+/* --- Five-Agent Scan Card CSS effects (transform & opacity only) --- */
+.scan-agent-running {
+  animation: sentinelx-card-glow 1.8s ease-in-out infinite;
 }
 
-@keyframes sentinelx-scan-line {
-  from { left: 0; }
-  to { left: 100%; }
+.scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 2px;
+  transform: translateY(-100%);
+  opacity: 0.9;
+  animation: sentinelx-scan-beam 1.5s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.scan-shimmer {
+  position: relative;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
+.scan-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 50%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: sentinelx-shimmer 1.4s ease-in-out infinite;
+}
+
+.scan-dots::after {
+  content: "…";
+  display: inline-block;
+  animation: sentinelx-dots 1.2s steps(3, end) infinite;
+}
+
+.scan-approval-pulse {
+  animation: sentinelx-approval-pulse 1.5s ease-in-out infinite;
+}
+
+.scan-arrow-pulse {
+  animation: sentinelx-arrow-pulse 650ms ease-out 1;
+}
+
+@keyframes sentinelx-scan-beam {
+  0% {
+    transform: translateY(-10px);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.95;
+  }
+  85% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(240px);
+    opacity: 0;
+  }
+}
+
+@keyframes sentinelx-card-glow {
+  0%, 100% {
+    opacity: 0.92;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes sentinelx-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes sentinelx-dots {
+  0%, 20% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes sentinelx-approval-pulse {
+  0%, 100% {
+    opacity: 0.75;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes sentinelx-arrow-pulse {
+  0% {
+    opacity: 0.35;
+    transform: translateY(-50%) scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-50%) scale(1.25);
+  }
+  100% {
+    opacity: 0.65;
+    transform: translateY(-50%) scale(1);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -152,7 +264,16 @@ textarea {
     transition-duration: 0.01ms !important;
   }
 
-  .scan-line {
+  .scan-line,
+  .scan-beam,
+  .scan-shimmer::after {
     display: none;
+  }
+
+  .scan-agent-running,
+  .scan-approval-pulse,
+  .scan-arrow-pulse,
+  .scan-dots::after {
+    animation: none !important;
   }
 }

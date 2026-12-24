@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, ChevronRight, Radar, XCircle } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
@@ -15,7 +15,21 @@ import {
   type IncidentFeedItem,
   type ReportSummaryItem,
 } from '../components/AgentContainers';
-import { useDashboardSocket } from '../hooks/useDashboardSocket';
+import { useDashboardSocketContext } from '../hooks/DashboardSocketContext';
+import { useScanTrigger } from '../hooks/ScanTriggerContext';
+import {
+  SCAN_AGENT_ORDER,
+  createInitialScanViewState,
+  createWaitingAgents,
+  enqueuePresentationFrame,
+  extractWatchTick,
+  isActiveScanPhase,
+  scanViewReducer,
+  stepPresentationQueue,
+  toScanProgressView,
+  type HoldQueueItem,
+  type WatchStripStats,
+} from '../state/scanViewReducer';
 import type {
   ResponseAction,
   ScanAgentName,
@@ -24,14 +38,6 @@ import type {
   SecurityEvent,
   Server,
 } from '../types/contracts';
-
-const SCAN_AGENT_ORDER: ScanAgentName[] = [
-  'monitor',
-  'detection',
-  'investigation',
-  'response',
-  'verification',
-];
 
 const AGENT_META: Record<ScanAgentName, {
   name: string;
@@ -86,6 +92,12 @@ function elapsedLabel(startedAtUtc?: string): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+function formatDurationMs(durationMs?: number): string | null {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return null;
+  if (durationMs < 1000) return `${Math.round(durationMs)} ms`;
+  return `${(durationMs / 1000).toFixed(2)} s`;
+}
+
 function ScanAgentCard({
   agent,
   expanded,
@@ -110,12 +122,25 @@ function ScanAgentCard({
   }, [agent.state]);
 
   const meta = AGENT_META[agent.name];
+  const isWaiting = agent.state === 'waiting';
   const isRunning = agent.state === 'running';
   const isCompleted = agent.state === 'completed';
-  const canExpand = isCompleted || agent.state === 'failed';
-  const statusLabel = agent.state
-    .replace('_', ' ')
-    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+  const isSkipped = agent.state === 'skipped';
+  const isFailed = agent.state === 'failed';
+  const isNeedsApproval = agent.state === 'needs_approval';
+  const canExpand = isCompleted || isFailed;
+  const realDuration = formatDurationMs(agent.durationMs);
+  const statusLabel = isRunning
+    ? 'Scanning'
+    : isNeedsApproval
+      ? 'Needs approval'
+      : isSkipped
+        ? 'Skipped'
+        : isFailed
+          ? 'Failed'
+          : isCompleted
+            ? 'Completed'
+            : 'Waiting';
   const verificationRecord = payloadRecord(agent.result);
   const verificationStatus = String(
     verificationRecord?.status ??
@@ -191,18 +216,37 @@ function ScanAgentCard({
       ? null
       : JSON.stringify(agent.result, null, 2);
 
+  const borderColor = isRunning || isCompleted
+    ? meta.color
+    : isNeedsApproval
+      ? '#FBB064'
+      : isFailed
+        ? '#F44E5E'
+        : '#22222E';
+
   return (
     <section
-      className={`relative flex h-full min-w-0 flex-col overflow-hidden rounded-[12px] border bg-[#121218] transition-[border-color,box-shadow] ${
-        isRunning ? 'scan-agent-running' : ''
-      }`}
+      className={`relative flex h-full min-w-0 flex-col overflow-hidden rounded-[12px] border bg-[#121218] transition-[border-color,box-shadow,opacity] ${
+        isRunning ? 'scan-agent-running' : isNeedsApproval ? 'scan-approval-pulse' : ''
+      } ${isSkipped ? 'border-dashed' : ''} ${isWaiting ? 'opacity-75' : 'opacity-100'}`}
       style={{
-        borderColor: isRunning ? meta.color : '#22222E',
-        boxShadow: isRunning ? `0 0 22px ${meta.color}28` : undefined,
+        borderColor,
+        boxShadow: isRunning
+          ? `0 0 22px ${meta.color}30`
+          : isNeedsApproval
+            ? '0 0 18px rgba(251, 176, 100, 0.22)'
+            : undefined,
       }}
     >
       {isRunning && (
-        <div className="scan-line pointer-events-none absolute inset-y-0 w-px opacity-70" style={{ backgroundColor: meta.color }} aria-hidden="true" />
+        <div
+          className="scan-beam pointer-events-none"
+          style={{
+            background: `linear-gradient(90deg, transparent 0%, ${meta.color} 50%, transparent 100%)`,
+            boxShadow: `0 0 12px ${meta.color}`,
+          }}
+          aria-hidden="true"
+        />
       )}
       <button
         type="button"
@@ -212,10 +256,13 @@ function ScanAgentCard({
         className="w-full p-4 text-left disabled:cursor-default"
       >
         <div className="flex items-start justify-between gap-2">
-          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: meta.color }} />
+          <span
+            className={`h-2.5 w-2.5 shrink-0 rounded-full ${isWaiting ? 'opacity-45' : 'opacity-100'}`}
+            style={{ backgroundColor: meta.color }}
+          />
           {isCompleted ? (
             <CheckCircle2 className="h-4 w-4 text-[#4ADE80]" aria-label="Completed" />
-          ) : agent.state === 'failed' ? (
+          ) : isFailed ? (
             <XCircle className="h-4 w-4 text-[#F44E5E]" aria-label="Failed" />
           ) : expanded ? (
             <ChevronDown className="h-4 w-4 text-[#8E8E9E]" />
@@ -227,24 +274,50 @@ function ScanAgentCard({
         <p className="mt-0.5 text-xs font-medium" style={{ color: meta.color }}>{meta.role}</p>
         <p className="mt-3 min-h-10 text-xs text-[#8E8E9E]">{meta.description}</p>
         <div className="mt-4 flex items-center justify-between gap-2 border-t border-[#1F1F2B] pt-3">
-          <span className="text-xs text-[#8E8E9E]">{statusLabel}</span>
-          {isRunning && (
+          <span
+            className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium ${
+              isRunning
+                ? 'scan-dots border border-transparent text-white'
+                : isCompleted
+                  ? 'border border-[#1E4731] bg-[#13291E] text-[#4ADE80]'
+                  : isNeedsApproval
+                    ? 'border border-[#4A381D] bg-[#261D10] text-[#FBB064]'
+                    : isFailed
+                      ? 'border border-[#3A282D] bg-[#24161A] text-[#F44E5E]'
+                      : isSkipped
+                        ? 'border border-dashed border-[#343446] bg-[#16161F] text-[#9E9EAE]'
+                        : 'text-[#8E8E9E]'
+            }`}
+            style={isRunning ? { backgroundColor: `${meta.color}22`, borderColor: `${meta.color}66`, color: meta.color } : undefined}
+          >
+            {statusLabel}
+          </span>
+          {isRunning ? (
             <span className="font-mono text-xs" style={{ color: meta.color }}>
               {elapsedLabel(agent.startedAtUtc)}
             </span>
-          )}
+          ) : realDuration && (isCompleted || isFailed) ? (
+            <span className="font-mono text-[11px] text-[#9E9EAE]" title="Measured backend duration">
+              {realDuration}
+            </span>
+          ) : null}
         </div>
-        {isRunning && agent.currentStep && (
-          <p className="mt-2 truncate font-mono text-[11px] text-[#8E8E9E]">{agent.currentStep}</p>
+        {isRunning && (
+          <div className="mt-2 space-y-1.5">
+            {agent.currentStep && (
+              <p className="truncate font-mono text-[11px] text-[#C4C4D4]">{agent.currentStep}</p>
+            )}
+            <div className="scan-shimmer h-3 w-full bg-[#1B1B26]" aria-hidden="true" />
+          </div>
         )}
         {isCompleted && (compactSummary || resultText) && (
           <p className="mt-2 line-clamp-2 text-xs text-[#F4F4F6]">{compactSummary ?? resultText}</p>
         )}
-        {agent.state === 'failed' && agent.error && (
+        {isFailed && agent.error && (
           <p className="mt-2 line-clamp-2 text-xs text-[#F44E5E]">{agent.error}</p>
         )}
-        {agent.state === 'skipped' && (
-          <p className="mt-2 text-xs text-[#8E8E9E]">{agent.currentStep || 'Skipped'}</p>
+        {isSkipped && (
+          <p className="mt-2 line-clamp-2 text-xs text-[#8E8E9E]">{agent.skipReason || agent.currentStep || 'Skipped'}</p>
         )}
       </button>
 
@@ -407,11 +480,8 @@ export function AgentsPage() {
   const [osChoice, setOsChoice] = useState('All');
   const [selectedServerId, setSelectedServerId] = useState('');
   const [windowMinutes, setWindowMinutes] = useState<0 | 5 | 15 | 60>(0);
-  const [scanId, setScanId] = useState<string | null>(null);
-  const [scanRunning, setScanRunning] = useState(false);
-  const [scanEnded, setScanEnded] = useState(false);
-  const [scanNotice, setScanNotice] = useState<string | null>(null);
-  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
+  const [scanView, dispatchScan] = useReducer(scanViewReducer, undefined, () => createInitialScanViewState(null, 0));
+  const [watchStrip, setWatchStrip] = useState<WatchStripStats | null>(null);
   const [expandedScanAgents, setExpandedScanAgents] = useState<Set<ScanAgentName>>(new Set());
   const [responseAction, setResponseAction] = useState<ResponseAction | null>(null);
   const [loopBusy, setLoopBusy] = useState(false);
@@ -426,14 +496,111 @@ export function AgentsPage() {
   const [reportSeverity, setReportSeverity] = useState('');
   const [eventIdFilter, setEventIdFilter] = useState<string | null>(null);
   const [highlightedContainer, setHighlightedContainer] = useState<string | null>(null);
-  const pendingSocketUpdates = useRef<unknown[]>([]);
-  const socketUpdateTimer = useRef<number | null>(null);
-  const { status: socketStatus, lastPayload } = useDashboardSocket(accessToken);
+  const [displayAgents, setDisplayAgents] = useState<ScanAgentProgress[]>(() => createWaitingAgents());
+  const [pulsingArrowIndex, setPulsingArrowIndex] = useState<number | null>(null);
+  const holdQueueRef = useRef<HoldQueueItem[]>([]);
+  const holdTimerRef = useRef<number | null>(null);
+  const lastDisplayMsRef = useRef<number>(0);
+  const prevDisplayedRef = useRef<ScanAgentProgress[]>(createWaitingAgents());
+  const prevSocketStatusRef = useRef<string>('offline');
+  const reducedMotionRef = useRef<boolean>(false);
 
-  const initialWaitingAgents = useMemo<ScanAgentProgress[]>(
-    () => SCAN_AGENT_ORDER.map((name) => ({ name, state: 'waiting' })),
-    [],
-  );
+  const { status: socketStatus, subscribe } = useDashboardSocketContext();
+  const { registerHandler } = useScanTrigger();
+
+  const scanId = scanView.scanId;
+  const scanRunning = isActiveScanPhase(scanView.phase);
+  const scanEnded = scanView.phase === 'COMPLETED' || scanView.phase === 'FAILED' || scanView.phase === 'CANCELLED';
+  const scanNotice = scanView.notice;
+  const scanProgress = useMemo(() => toScanProgressView(scanView), [scanView]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotionRef.current = mq.matches;
+    const onChange = (e: MediaQueryListEvent) => { reducedMotionRef.current = e.matches; };
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const clearHoldQueue = useCallback(() => {
+    holdQueueRef.current = [];
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    lastDisplayMsRef.current = 0;
+    const waiting = createWaitingAgents();
+    prevDisplayedRef.current = waiting;
+    setDisplayAgents(waiting);
+    setPulsingArrowIndex(null);
+  }, []);
+
+  const pumpHoldQueue = useCallback(() => {
+    const decision = stepPresentationQueue(
+      holdQueueRef.current,
+      lastDisplayMsRef.current,
+      performance.now(),
+      reducedMotionRef.current,
+    );
+    if (!decision) {
+      holdTimerRef.current = null;
+      return;
+    }
+    if (decision.waitMs > 0) {
+      holdTimerRef.current = window.setTimeout(pumpHoldQueue, decision.waitMs);
+      return;
+    }
+    holdQueueRef.current = decision.remaining;
+    lastDisplayMsRef.current = performance.now();
+
+    const prev = prevDisplayedRef.current;
+    const next = decision.display.agents;
+    // Detect first agent that transitioned to completed/skipped to trigger a single handoff arrow pulse
+    let arrowIdx: number | null = null;
+    for (let i = 0; i < SCAN_AGENT_ORDER.length - 1; i += 1) {
+      if (prev[i]?.state !== 'completed' && next[i]?.state === 'completed') {
+        arrowIdx = i;
+        break;
+      }
+    }
+    prevDisplayedRef.current = next;
+    setDisplayAgents(next);
+    if (arrowIdx !== null && !reducedMotionRef.current) {
+      setPulsingArrowIndex(arrowIdx);
+      window.setTimeout(() => {
+        setPulsingArrowIndex((cur) => (cur === arrowIdx ? null : cur));
+      }, 700);
+    }
+
+    if (holdQueueRef.current.length > 0) {
+      holdTimerRef.current = window.setTimeout(pumpHoldQueue, 700);
+    } else {
+      holdTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+  }, []);
+
+  // Push every accepted scanView snapshot into the FIFO presentation-hold queue
+  useEffect(() => {
+    if (scanView.phase === 'IDLE') {
+      clearHoldQueue();
+      return;
+    }
+    const item: HoldQueueItem = {
+      agents: scanView.agents,
+      phase: scanView.phase,
+      enqueuedAtMs: performance.now(),
+      changedAgent: scanView.activeAgent,
+    };
+    holdQueueRef.current = enqueuePresentationFrame(holdQueueRef.current, item, reducedMotionRef.current);
+    if (holdTimerRef.current === null) {
+      pumpHoldQueue();
+    }
+  }, [scanView.revision, scanView.phase, clearHoldQueue, pumpHoldQueue]);
 
   const actionsQuery = useQuery({
     queryKey: ['response-actions', accessToken, selectedIncident],
@@ -572,336 +739,112 @@ export function AgentsPage() {
     }
   }, [filteredServers, selectedServerId]);
 
+  // On server select/change: reset strictly to IDLE (5 Waiting cards), then
+  // rebind ONLY if that server currently has an active/waiting scan.
   useEffect(() => {
-    const savedScanId = window.localStorage.getItem('sentinelx:active-scan-id');
-    if (!savedScanId) return;
-    setScanId(savedScanId);
-    void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(savedScanId)}`, accessToken)
-      .then((savedScan) => {
-        setScanProgress(savedScan);
-        setScanRunning(savedScan.status === 'running');
-        setScanEnded(savedScan.status !== 'running');
-        if (savedScan.status !== 'running') {
-          window.localStorage.removeItem('sentinelx:active-scan-id');
-        }
+    clearHoldQueue();
+    setExpandedScanAgents(new Set());
+    setResponseAction(null);
+    setWatchStrip(null);
+    dispatchScan({ type: 'RESET_TO_IDLE', serverId: selectedServerId || null, windowMinutes });
+    if (!selectedServerId) return;
+
+    let cancelled = false;
+    void apiRequest<{ scan: ScanProgress | null }>(
+      `/scans/active?server_id=${encodeURIComponent(selectedServerId)}`,
+      accessToken,
+    )
+      .then((res) => {
+        if (cancelled || !res?.scan) return;
+        dispatchScan({ type: 'BIND_SNAPSHOT', snapshot: res.scan });
       })
-      .catch((error) => {
-        if (error instanceof ApiUnavailableError) setScanNotice('Scan service not available');
-        else setScanNotice(error instanceof Error ? error.message : 'The scan could not be restored.');
-        window.localStorage.removeItem('sentinelx:active-scan-id');
+      .catch(() => {
+        // Stay IDLE if active-scan lookup fails
       });
-  }, [accessToken]);
+    return () => { cancelled = true; };
+  }, [selectedServerId, accessToken, clearHoldQueue]);
 
+  // Refetch active scan snapshot once when a sequence gap is detected
   useEffect(() => {
-    if (socketStatus !== 'reconnecting' || !scanId) return;
-    setScanNotice('Reconnecting');
-    void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanId)}`, accessToken)
-      .then((savedScan) => {
-        setScanProgress(savedScan);
-        setScanRunning(savedScan.status === 'running');
-        setScanEnded(savedScan.status !== 'running');
-        if (savedScan.status !== 'running') {
-          window.localStorage.removeItem('sentinelx:active-scan-id');
-        }
+    if (!scanView.needsRefetch || !scanView.scanId) return;
+    let cancelled = false;
+    void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanView.scanId)}`, accessToken)
+      .then((snapshot) => {
+        if (cancelled) return;
+        dispatchScan({ type: 'BIND_SNAPSHOT', snapshot });
       })
-      .catch((error) => {
-        setScanNotice(error instanceof Error ? error.message : 'The scan could not be refreshed.');
+      .catch(() => {
+        if (!cancelled) dispatchScan({ type: 'CLEAR_REFETCH' });
       });
-  }, [socketStatus, scanId, accessToken]);
+    return () => { cancelled = true; };
+  }, [scanView.needsRefetch, scanView.scanId, accessToken]);
 
+  // Refetch active scan snapshot once on WebSocket reconnect (never while idle)
   useEffect(() => {
-    if (!scanRunning || !scanId) return;
-
-    const refresh = () => {
-      void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanId)}`, accessToken)
-        .then((savedScan) => {
-          setScanProgress(savedScan);
-          setScanRunning(savedScan.status === 'running');
-          setScanEnded(savedScan.status !== 'running');
-          if (savedScan.status !== 'running') {
-            window.localStorage.removeItem('sentinelx:active-scan-id');
-          }
+    const prev = prevSocketStatusRef.current;
+    prevSocketStatusRef.current = socketStatus;
+    if (prev !== 'live' && socketStatus === 'live' && scanView.scanId && isActiveScanPhase(scanView.phase)) {
+      void apiRequest<ScanProgress>(`/scans/${encodeURIComponent(scanView.scanId)}`, accessToken)
+        .then((snapshot) => {
+          dispatchScan({ type: 'BIND_SNAPSHOT', snapshot });
         })
-        .catch((error) => {
-          if (error instanceof ApiUnavailableError) setScanNotice('Scan service not available');
-        });
-    };
-
-    const timer = window.setInterval(refresh, 1500);
-    return () => window.clearInterval(timer);
-  }, [scanRunning, scanId, accessToken]);
-
-  const applySocketUpdate = (value: unknown) => {
-    const payload = payloadRecord(value);
-    if (!payload) return;
-    const messageType = String(payload.type ?? payload.event_type ?? payload.event ?? '');
-    if (messageType !== 'scan.updated' && messageType !== 'agent.run') return;
-
-    const nestedPayload =
-      payloadRecord(payload.payload) ??
-      payloadRecord(payload.data) ??
-      payload;
-    const incomingScanId = String(
-      nestedPayload.scan_id ?? nestedPayload.scanId ?? payload.scan_id ?? payload.scanId ?? '',
-    );
-    if (!incomingScanId || (scanId && incomingScanId !== scanId)) return;
-
-    if (messageType === 'scan.updated') {
-      const scanStatus = String(nestedPayload.status ?? 'running');
-      setScanRunning(scanStatus === 'running');
-      setScanEnded(scanStatus !== 'running');
-
-      setScanProgress((current) => {
-        const agents = initialWaitingAgents.map((waiting) =>
-          current?.agents.find((agent) => agent.name === waiting.name) ?? waiting,
-        );
-        const incomingAgents = Array.isArray(nestedPayload.agents)
-          ? nestedPayload.agents as unknown[]
-          : [];
-
-        const mappedUpdates = incomingAgents.map((incoming): ScanAgentProgress | null => {
-          const record = payloadRecord(incoming);
-          if (!record) return null;
-          const rawName = String(record.name ?? record.agent_name ?? record.agent ?? '');
-          const name = rawName.toLowerCase() as ScanAgentName;
-          if (!SCAN_AGENT_ORDER.includes(name)) return null;
-          const rawState = String(record.state ?? record.status ?? 'waiting').toLowerCase();
-          let state: ScanAgentProgress['state'];
-          if (rawState === 'needs_approval' || rawState === 'waiting_for_approval') state = 'needs_approval';
-          else if (rawState === 'running') state = 'running';
-          else if (rawState === 'completed' || rawState === 'verified') state = 'completed';
-          else if (rawState === 'skipped') state = 'skipped';
-          else if (rawState === 'failed') state = 'failed';
-          else state = 'waiting';
-          return {
-            name,
-            state,
-            currentStep: typeof record.current_step === 'string'
-              ? record.current_step
-              : typeof record.currentStep === 'string'
-                ? record.currentStep
-                : undefined,
-            startedAtUtc: typeof record.started_at === 'string'
-              ? record.started_at
-              : typeof record.startedAtUtc === 'string'
-                ? record.startedAtUtc
-                : undefined,
-            endedAtUtc: typeof record.ended_at === 'string'
-              ? record.ended_at
-              : typeof record.endedAtUtc === 'string'
-                ? record.endedAtUtc
-                : undefined,
-            result: record.result,
-            error: typeof record.error === 'string' ? record.error : undefined,
-            responseActionId: typeof record.response_action_id === 'string'
-              ? record.response_action_id
-              : typeof record.responseActionId === 'string'
-                ? record.responseActionId
-                : undefined,
-          };
-        }).filter((agent): agent is ScanAgentProgress => agent !== null);
-
-        let activeIndex = agents.findIndex((agent) =>
-          agent.state === 'waiting' || agent.state === 'running' || agent.state === 'needs_approval',
-        );
-        if (activeIndex < 0) activeIndex = agents.length - 1;
-
-        for (const update of mappedUpdates) {
-          const updateIndex = SCAN_AGENT_ORDER.indexOf(update.name);
-          if (updateIndex > activeIndex) continue;
-          agents[updateIndex] = update;
-
-          if (update.state === 'completed' || update.state === 'failed' || update.state === 'skipped') {
-            activeIndex = SCAN_AGENT_ORDER.findIndex((_name, index) => {
-              if (index <= updateIndex) return false;
-              const agent = agents[index];
-              return agent.state === 'waiting';
-            });
-            if (activeIndex < 0) activeIndex = agents.length;
-          }
-        }
-
-        const noThreatDetected = nestedPayload.no_threat_detected === true ||
-          nestedPayload.noThreatDetected === true ||
-          nestedPayload.threat_detected === false ||
-          nestedPayload.threatDetected === false;
-        if (noThreatDetected) {
-          for (let index = 0; index < agents.length; index += 1) {
-            if (agents[index].name !== 'monitor' && agents[index].name !== 'detection' && agents[index].state === 'waiting') {
-              agents[index] = { ...agents[index], state: 'skipped' };
-            }
-          }
-        }
-
-        return {
-          scanId: incomingScanId,
-          serverId: typeof nestedPayload.server_id === 'string'
-            ? nestedPayload.server_id
-            : typeof nestedPayload.serverId === 'string'
-              ? nestedPayload.serverId
-              : current?.serverId ?? '',
-          windowMinutes: (typeof nestedPayload.window_minutes === 'number'
-            ? nestedPayload.window_minutes
-            : typeof nestedPayload.windowMinutes === 'number'
-              ? nestedPayload.windowMinutes
-              : current?.windowMinutes ?? windowMinutes) as ScanProgress['windowMinutes'],
-          status: scanStatus === 'failed' ? 'failed' : scanStatus === 'completed' ? 'completed' : 'running',
-          threatDetected: typeof nestedPayload.threat_detected === 'boolean'
-            ? nestedPayload.threat_detected
-            : typeof nestedPayload.threatDetected === 'boolean'
-              ? nestedPayload.threatDetected
-              : current?.threatDetected,
-          noThreatDetected,
-          agents,
-          updatedAtUtc: typeof nestedPayload.updated_at === 'string'
-            ? nestedPayload.updated_at
-            : typeof nestedPayload.updatedAtUtc === 'string'
-              ? nestedPayload.updatedAtUtc
-              : current?.updatedAtUtc,
-        };
-      });
-      return;
+        .catch(() => undefined);
     }
+  }, [socketStatus, scanView.scanId, scanView.phase, accessToken]);
 
-    const rawAgentName = String(
-      nestedPayload.agent_name ?? nestedPayload.agentName ?? nestedPayload.agent ?? nestedPayload.name ?? '',
-    ).toLowerCase();
-    if (!SCAN_AGENT_ORDER.includes(rawAgentName as ScanAgentName)) return;
-    const agentName = rawAgentName as ScanAgentName;
-    const rawState = String(nestedPayload.state ?? nestedPayload.status ?? 'running').toLowerCase();
-    let state: ScanAgentProgress['state'];
-    if (rawState === 'needs_approval' || rawState === 'waiting_for_approval') state = 'needs_approval';
-    else if (rawState === 'running') state = 'running';
-    else if (rawState === 'completed' || rawState === 'verified') state = 'completed';
-    else if (rawState === 'skipped') state = 'skipped';
-    else if (rawState === 'failed') state = 'failed';
-    else state = 'waiting';
+  // Single ordered WebSocket subscription: zero dropped frames, strict isolation
+  useEffect(() => {
+    return subscribe((rawMessage) => {
+      const payload = payloadRecord(rawMessage);
+      if (!payload) return;
+      const msgType = String(payload.type ?? '');
 
-    setScanProgress((current) => {
-      const agents = initialWaitingAgents.map((waiting) =>
-        current?.agents.find((agent) => agent.name === waiting.name) ?? waiting,
-      );
-      const agentIndex = SCAN_AGENT_ORDER.indexOf(agentName);
-      let activeIndex = agents.findIndex((agent) =>
-        agent.state === 'waiting' || agent.state === 'running' || agent.state === 'needs_approval',
-      );
-      if (activeIndex < 0) activeIndex = 0;
-      if (agentIndex > activeIndex) return current;
-
-      agents[agentIndex] = {
-        name: agentName,
-        state,
-        currentStep: typeof nestedPayload.current_step === 'string'
-          ? nestedPayload.current_step
-          : typeof nestedPayload.currentStep === 'string'
-            ? nestedPayload.currentStep
-            : undefined,
-        startedAtUtc: typeof nestedPayload.started_at === 'string'
-          ? nestedPayload.started_at
-          : typeof nestedPayload.startedAtUtc === 'string'
-            ? nestedPayload.startedAtUtc
-            : agents[agentIndex].startedAtUtc,
-        endedAtUtc: typeof nestedPayload.ended_at === 'string'
-          ? nestedPayload.ended_at
-          : typeof nestedPayload.endedAtUtc === 'string'
-            ? nestedPayload.endedAtUtc
-            : undefined,
-        result: nestedPayload.result,
-        error: typeof nestedPayload.error === 'string' ? nestedPayload.error : undefined,
-        responseActionId: typeof nestedPayload.response_action_id === 'string'
-          ? nestedPayload.response_action_id
-          : typeof nestedPayload.responseActionId === 'string'
-            ? nestedPayload.responseActionId
-            : undefined,
-      };
-
-      if (nestedPayload.no_threat_detected === true || nestedPayload.noThreatDetected === true) {
-        for (let index = 0; index < agents.length; index += 1) {
-          if (agents[index].name !== 'monitor' && agents[index].name !== 'detection' && agents[index].state === 'waiting') {
-            agents[index] = { ...agents[index], state: 'skipped' };
-          }
-        }
-        setScanRunning(false);
-        setScanEnded(true);
+      if (msgType === 'server.status') {
+        void queryClient.invalidateQueries({ queryKey: ['servers'] });
+        return;
       }
-
-      return {
-        scanId: incomingScanId,
-        serverId: current?.serverId ?? '',
-        windowMinutes: current?.windowMinutes ?? windowMinutes,
-        status: state === 'failed' ? 'failed' : 'running',
-        threatDetected: typeof nestedPayload.threat_detected === 'boolean'
-          ? nestedPayload.threat_detected
-          : current?.threatDetected,
-        noThreatDetected: nestedPayload.no_threat_detected === true || nestedPayload.noThreatDetected === true,
-        agents,
-        updatedAtUtc: typeof nestedPayload.updated_at === 'string'
-          ? nestedPayload.updated_at
-          : typeof nestedPayload.updatedAtUtc === 'string'
-            ? nestedPayload.updatedAtUtc
-            : current?.updatedAtUtc,
-      };
+      if (msgType === 'event.new') {
+        void queryClient.invalidateQueries({ queryKey: ['live-events'] });
+        return;
+      }
+      // 24/7 watch updates ONLY the watch strip & incident feed — NEVER the 5 cards
+      const tick = extractWatchTick(rawMessage);
+      if (tick) {
+        const data = payloadRecord(payload.data);
+        if (!selectedServerId || !data?.server_id || data.server_id === selectedServerId) {
+          setWatchStrip(tick);
+        }
+        if (tick.threatsThisCycle > 0) {
+          void queryClient.invalidateQueries({ queryKey: ['incident-feed'] });
+        }
+        return;
+      }
+      if (msgType === 'investigation.ready' || msgType === 'response.ready' || msgType === 'verification.update' || msgType === 'report.ready') {
+        void queryClient.invalidateQueries({ queryKey: ['incident-feed'] });
+        if (msgType === 'report.ready' || msgType === 'verification.update') {
+          void queryClient.invalidateQueries({ queryKey: ['reports-list'] });
+        }
+        return;
+      }
+      if (msgType === 'approval.pending') {
+        void queryClient.invalidateQueries({ queryKey: ['response-actions'] });
+        const data = payloadRecord(payload.data);
+        const actId = typeof data?.action_id === 'string' ? data.action_id : null;
+        if (actId && scanView.scanId && data?.scan_id === scanView.scanId) {
+          void apiRequest<ResponseAction>(`/response-actions/${encodeURIComponent(actId)}`, accessToken)
+            .then(setResponseAction)
+            .catch(() => undefined);
+        }
+        return;
+      }
+      if (msgType === 'scan.updated') {
+        dispatchScan({ type: 'APPLY_WS_MESSAGE', message: rawMessage });
+      }
     });
-  };
+  }, [subscribe, queryClient, selectedServerId, scanView.scanId, accessToken]);
 
   useEffect(() => {
-    if (lastPayload == null) return;
-    const payload = payloadRecord(lastPayload);
-    if (payload?.type === 'server.status') {
-      void queryClient.invalidateQueries({ queryKey: ['servers'] });
-      void queryClient.refetchQueries({ queryKey: ['servers'] });
-    }
-    if (payload?.type === 'event.new') {
-      void queryClient.invalidateQueries({ queryKey: ['live-events'] });
-    }
-    if (
-      payload?.type === 'loop.tick' ||
-      payload?.type === 'agent.stage' ||
-      payload?.type === 'investigation.ready' ||
-      payload?.type === 'response.ready' ||
-      payload?.type === 'verification.update' ||
-      payload?.type === 'report.ready'
-    ) {
-      void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
-      void queryClient.invalidateQueries({ queryKey: ['incident-feed'] });
-      if (payload?.type === 'report.ready' || payload?.type === 'verification.update') {
-        void queryClient.invalidateQueries({ queryKey: ['reports-list'] });
-      }
-    }
-    if (payload?.type === 'approval.pending') {
-      void queryClient.invalidateQueries({ queryKey: ['loop-status'] });
-      void queryClient.invalidateQueries({ queryKey: ['response-actions'] });
-      const data = payloadRecord(payload.data);
-      const actId = typeof data?.action_id === 'string' ? data.action_id : null;
-      if (actId) {
-        void apiRequest<ResponseAction>(`/response-actions/${encodeURIComponent(actId)}`, accessToken)
-          .then(setResponseAction)
-          .catch(() => undefined);
-      }
-    }
-    pendingSocketUpdates.current.push(lastPayload);
-    if (socketUpdateTimer.current !== null) return;
-
-    const drain = () => {
-      const update = pendingSocketUpdates.current.shift();
-      if (update !== undefined) {
-        applySocketUpdate(update);
-      }
-      if (pendingSocketUpdates.current.length > 0) {
-        socketUpdateTimer.current = window.setTimeout(drain, 600);
-      } else {
-        socketUpdateTimer.current = null;
-      }
-    };
-    socketUpdateTimer.current = window.setTimeout(drain, 600);
-  }, [lastPayload]);
-
-  useEffect(() => () => {
-    if (socketUpdateTimer.current !== null) window.clearTimeout(socketUpdateTimer.current);
-  }, []);
-
-  useEffect(() => {
-    const responseAgent = scanProgress?.agents.find((agent) => agent.name === 'response');
+    const responseAgent = scanView.agents.find((agent) => agent.name === 'response');
     const responseActionId = responseAgent?.responseActionId;
     if (!responseActionId) {
       setResponseAction(null);
@@ -913,102 +856,79 @@ export function AgentsPage() {
     )
       .then(setResponseAction)
       .catch(() => setResponseAction(null));
-  }, [scanProgress, accessToken]);
+  }, [scanView.agents, accessToken]);
 
-  const startScan = async () => {
-    if (!selectedServer || selectedServer.status !== 'online' || scanRunning) return;
-    setScanNotice(null);
-    setScanProgress(null);
-    setScanEnded(false);
+  const startScan = useCallback(async (overrideServerId?: string) => {
+    const targetServer = overrideServerId
+      ? servers.find((s) => s.id === overrideServerId)
+      : selectedServer;
+    if (!targetServer || targetServer.status !== 'online' || isActiveScanPhase(scanView.phase)) return;
+    if (overrideServerId && overrideServerId !== selectedServerId) {
+      setSelectedServerId(overrideServerId);
+    }
+    clearHoldQueue();
     setExpandedScanAgents(new Set());
     setResponseAction(null);
+    dispatchScan({ type: 'START_REQUESTED', serverId: targetServer.id, windowMinutes });
     try {
-      const result = await apiRequest<{ scan_id: string }>(
+      const result = await apiRequest<Record<string, unknown>>(
         '/scans',
         accessToken,
         {
           method: 'POST',
           body: JSON.stringify({
-            server_id: selectedServer.id,
+            server_id: targetServer.id,
             window_minutes: windowMinutes,
           }),
         },
       );
-      setScanId(result.scan_id);
-      setScanRunning(true);
-      window.localStorage.setItem('sentinelx:active-scan-id', result.scan_id);
-
-      try {
-        const restored = await apiRequest<ScanProgress>(
-          `/scans/${encodeURIComponent(result.scan_id)}`,
-          accessToken,
-        );
-        setScanProgress(restored);
-        setScanRunning(restored.status === 'running');
-        setScanEnded(restored.status !== 'running');
-      } catch {
-        setScanProgress({
-          scanId: result.scan_id,
-          serverId: selectedServer.id,
-          windowMinutes,
-          status: 'running',
-          agents: initialWaitingAgents,
+      dispatchScan({ type: 'BIND_SNAPSHOT', snapshot: result });
+    } catch (error) {
+      if (error instanceof ApiHttpError && error.status === 409) {
+        try {
+          const active = await apiRequest<{ scan: ScanProgress | null }>(
+            `/scans/active?server_id=${encodeURIComponent(targetServer.id)}`,
+            accessToken,
+          );
+          if (active?.scan) {
+            dispatchScan({ type: 'BIND_SNAPSHOT', snapshot: active.scan });
+            dispatchScan({ type: 'SET_NOTICE', notice: 'An active scan is already running for this server.' });
+            return;
+          }
+        } catch {
+          // Fall through to standard error notice
+        }
+        dispatchScan({ type: 'START_FAILED', notice: 'The server is offline or already being scanned.' });
+      } else if (error instanceof ApiHttpError && error.status === 404) {
+        dispatchScan({ type: 'START_FAILED', notice: 'Scan service not available' });
+      } else if (error instanceof ApiUnavailableError) {
+        dispatchScan({ type: 'START_FAILED', notice: 'Scan service not available' });
+      } else {
+        dispatchScan({
+          type: 'START_FAILED',
+          notice: error instanceof Error ? error.message : 'The scan could not be started.',
         });
       }
-    } catch (error) {
-      setScanRunning(false);
-      if (error instanceof ApiHttpError && error.status === 409) {
-        // A 409 can mean another scan is already active. Recover its ID from
-        // React state first, then from localStorage after a page refresh.
-        const existingScanId =
-          scanId ?? window.localStorage.getItem('sentinelx:active-scan-id');
-
-        if (existingScanId) {
-          try {
-            const savedScan = await apiRequest<ScanProgress>(
-              `/scans/${encodeURIComponent(existingScanId)}`,
-              accessToken,
-            );
-
-            setScanId(existingScanId);
-            setScanProgress(savedScan);
-            setScanRunning(savedScan.status === 'running');
-            setScanEnded(savedScan.status !== 'running');
-
-            if (savedScan.status === 'running') {
-              setScanNotice('An existing scan is already running. Progress restored.');
-              return;
-            }
-
-            setScanNotice(`Scan ended with status: ${savedScan.status}.`);
-            window.localStorage.removeItem('sentinelx:active-scan-id');
-            return;
-          } catch {
-            // Preserve the normal 409 message if the saved scan cannot be fetched.
-          }
-        }
-      }
-      if (error instanceof ApiHttpError && error.status === 409) {
-        setScanNotice('The server is offline or already being scanned.');
-      } else if (error instanceof ApiHttpError && error.status === 404) {
-        setScanNotice('Scan service not available');
-      } else if (error instanceof ApiUnavailableError) {
-        setScanNotice('Scan service not available');
-      } else {
-        setScanNotice(error instanceof Error ? error.message : 'The scan could not be started.');
-      }
     }
-  };
+  }, [servers, selectedServer, selectedServerId, scanView.phase, windowMinutes, accessToken, clearHoldQueue]);
+
+  // Register Start Scan with the top-right Shell "Scan" button so both trigger the exact same handler
+  useEffect(() => {
+    const disabled = !selectedServer || selectedServer.status !== 'online' || scanRunning;
+    const reason = scanRunning
+      ? 'A scan is already running.'
+      : selectedServer?.status !== 'online'
+        ? 'Select an online server.'
+        : 'Start a five-agent scan';
+    registerHandler(() => { void startScan(); }, { disabled, reason, running: scanRunning });
+    return () => registerHandler(null, { disabled: false, running: false });
+  }, [registerHandler, selectedServer, scanRunning, startScan]);
 
   const newScan = () => {
-    setScanId(null);
-    setScanRunning(false);
-    setScanEnded(false);
-    setScanNotice(null);
-    setScanProgress(null);
+    clearHoldQueue();
     setExpandedScanAgents(new Set());
     setResponseAction(null);
-    window.localStorage.removeItem('sentinelx:active-scan-id');
+    dispatchScan({ type: 'RESET_TO_IDLE', serverId: selectedServerId || null, windowMinutes });
   };
 
   const cancelScan = async () => {
@@ -1019,12 +939,12 @@ export function AgentsPage() {
         accessToken,
         { method: 'POST' },
       );
-      setScanRunning(false);
-      setScanEnded(true);
-      setScanNotice('Scan cancelled.');
-      window.localStorage.removeItem('sentinelx:active-scan-id');
+      dispatchScan({ type: 'SET_CANCELLED' });
     } catch (error) {
-      setScanNotice(error instanceof Error ? error.message : 'The scan could not be cancelled.');
+      dispatchScan({
+        type: 'SET_NOTICE',
+        notice: error instanceof Error ? error.message : 'The scan could not be cancelled.',
+      });
     }
   };
 
@@ -1215,19 +1135,21 @@ export function AgentsPage() {
                     ? `24/7 Watch: Active (every ${loopStatusQuery.data.tick_interval_seconds}s)`
                     : '24/7 Watch: Paused'}
                 </span>
-                {loopStatusQuery.data && (
+                {(watchStrip || loopStatusQuery.data) && (
                   <span className="font-mono text-[11px] text-[#9E9EAE]">
-                    cycle #{loopStatusQuery.data.live?.cycle_count ?? loopStatusQuery.data.cycle_count ?? 0}
-                    {typeof loopStatusQuery.data.live?.strictly_new_events === 'number'
-                      ? ` · new ${loopStatusQuery.data.live.strictly_new_events}`
-                      : ''}
+                    cycle #{watchStrip?.cycleCount ?? loopStatusQuery.data?.live?.cycle_count ?? loopStatusQuery.data?.cycle_count ?? 0}
+                    {` · new ${watchStrip?.newEvents ?? loopStatusQuery.data?.live?.strictly_new_events ?? 0}`}
+                    {` · threats ${watchStrip?.threatsThisCycle ?? loopStatusQuery.data?.live?.threats_this_cycle ?? 0}`}
                   </span>
                 )}
                 <span className="rounded border border-[#2A2A3A] bg-[#121218] px-1.5 py-0.5 font-mono text-[10px] text-[#9E9EAE]">
-                  last cycle {typeof loopStatusQuery.data?.live?.cycle_duration_ms === 'number' ? `${(loopStatusQuery.data.live.cycle_duration_ms / 1000).toFixed(2)} s` : '—'}
+                  last cycle {(() => {
+                    const ms = watchStrip?.lastCycleMs ?? loopStatusQuery.data?.live?.cycle_duration_ms;
+                    return typeof ms === 'number' ? `${(ms / 1000).toFixed(2)} s` : '—';
+                  })()}
                 </span>
                 <span className="rounded border border-[#2A2A3A] bg-[#121218] px-1.5 py-0.5 font-mono text-[10px] text-[#9E9EAE]">
-                  AI queue {loopStatusQuery.data?.ai_queue_depth ?? loopStatusQuery.data?.live?.ai_queue_depth ?? 0}
+                  AI queue {watchStrip?.aiQueueDepth ?? loopStatusQuery.data?.ai_queue_depth ?? loopStatusQuery.data?.live?.ai_queue_depth ?? 0}
                 </span>
                 {!loopStatusQuery.data?.running && (
                   <span className="rounded border border-[#3E301F] bg-[#241B11] px-1.5 py-0.5 text-[10px] text-[#FBB064]">Paused</span>
@@ -1298,35 +1220,13 @@ export function AgentsPage() {
       )}
 
       {!history && (() => {
-        const loopIsRunning = Boolean(loopStatusQuery.data?.running);
-        const latestLoop = loopIsRunning ? (loopStatusQuery.data?.latest_pipeline ?? null) : null;
-        const cleanAgentsRaw = loopIsRunning ? (loopStatusQuery.data?.clean_agents ?? null) : null;
-        const scanTs = scanProgress?.updatedAtUtc ? new Date(scanProgress.updatedAtUtc).getTime() : 0;
-        const loopTs = latestLoop?.updated_at_utc ? new Date(latestLoop.updated_at_utc).getTime() : 0;
-        const useLoop = Boolean(latestLoop && !scanRunning && loopTs >= scanTs);
-        const useClean = Boolean(!useLoop && !scanRunning && !scanProgress && cleanAgentsRaw?.length);
-        const mapArr = (arr: Array<{ name: string; state: string; current_step?: string; started_at?: string; ended_at?: string; result?: unknown; error?: string; response_action_id?: string }>): ScanAgentProgress[] =>
-          arr.map((a) => ({
-            name: a.name as ScanAgentName,
-            state: (['waiting', 'running', 'needs_approval', 'completed', 'skipped', 'failed'].includes(a.state) ? a.state : 'waiting') as ScanAgentProgress['state'],
-            currentStep: a.current_step,
-            startedAtUtc: a.started_at,
-            endedAtUtc: a.ended_at,
-            result: a.result,
-            error: a.error,
-            responseActionId: a.response_action_id,
-          }));
-        const displayedAgents = useLoop
-          ? mapArr(latestLoop?.agents ?? [])
-          : useClean
-            ? mapArr(cleanAgentsRaw ?? [])
-            : (scanProgress?.agents ?? []);
-
-        // Choose active incident displayed in Containers B/C/D (pinned > manual scan > running loop)
-        const activeIncId = pinnedIncidentId ?? (useLoop ? (latestLoop?.incident_id ?? null) : null);
-        const invAgent = displayedAgents.find((a) => a.name === 'investigation');
-        const respAgent = displayedAgents.find((a) => a.name === 'response');
-        const verAgent = displayedAgents.find((a) => a.name === 'verification');
+        // The 5 cards belong strictly to the manual scan state machine (displayAgents).
+        // Containers update immediately from scanView.agents (or explicitly pinned incident).
+        const liveAgents = scanView.agents;
+        const activeIncId = pinnedIncidentId ?? null;
+        const invAgent = liveAgents.find((a) => a.name === 'investigation');
+        const respAgent = liveAgents.find((a) => a.name === 'response');
+        const verAgent = liveAgents.find((a) => a.name === 'verification');
         const respRec = payloadRecord(respAgent?.result);
         const verRec = payloadRecord(verAgent?.result);
         const invResultForContainer = pinnedIncidentId && pinnedArtifacts ? pinnedArtifacts.investigation : invAgent?.result;
@@ -1352,18 +1252,7 @@ export function AgentsPage() {
 
         return (
         <>
-          {useLoop && latestLoop ? (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#2A2A3A] bg-[#16161F] px-4 py-2.5 text-xs text-[#E4E4EC]" role="status">
-              <span>
-                <span className="font-medium text-[#C4B5FD]">Live 24/7 Run:</span>{' '}
-                {latestLoop.rule_id ?? 'Finding'} ({latestLoop.severity ?? 'unknown'} · risk {latestLoop.risk_score ?? 0})
-              </span>
-              <span className="font-mono text-[11px] text-[#9E9EAE]">
-                cycle #{loopStatusQuery.data?.live?.cycle_count ?? loopStatusQuery.data?.cycle_count ?? 0}
-                {latestLoop.updated_at_utc ? ` · ${new Date(latestLoop.updated_at_utc).toLocaleTimeString()}` : ''}
-              </span>
-            </div>
-          ) : scanProgress?.noThreatDetected ? (
+          {scanProgress?.noThreatDetected && scanView.phase === 'COMPLETED' ? (
             <div className="rounded-[12px] border border-[#1E4731] bg-[#13291E] px-4 py-3 text-sm text-[#4ADE80]" role="status">
               No threats detected
             </div>
@@ -1372,10 +1261,12 @@ export function AgentsPage() {
           <section aria-label="Five-agent scan pipeline">
             <div className="grid items-stretch gap-3 md:grid-cols-2 xl:grid-cols-5">
               {SCAN_AGENT_ORDER.map((name, index) => {
-                const agent = displayedAgents.find((item) => item.name === name) ?? {
+                const agent = displayAgents.find((item) => item.name === name) ?? {
                   name,
                   state: 'waiting' as const,
+                  lifecycleStatus: 'PENDING',
                 };
+                const arrowPulsing = pulsingArrowIndex === index;
                 return (
                   <div key={name} className="relative h-full min-w-0">
                     <ScanAgentCard
@@ -1396,7 +1287,10 @@ export function AgentsPage() {
                     />
                     {index < SCAN_AGENT_ORDER.length - 1 && (
                       <ChevronRight
-                        className="absolute -right-5 top-1/2 hidden -translate-y-1/2 text-[#323244] xl:block"
+                        className={`absolute -right-5 top-1/2 hidden -translate-y-1/2 xl:block ${
+                          arrowPulsing ? 'scan-arrow-pulse' : 'text-[#323244]'
+                        }`}
+                        style={arrowPulsing ? { color: AGENT_META[name].color } : undefined}
                         aria-hidden="true"
                       />
                     )}
@@ -1411,6 +1305,8 @@ export function AgentsPage() {
             loading={incidentFeedQuery.isLoading}
             pinnedId={pinnedIncidentId}
             onPin={setPinnedIncidentId}
+            onInvestigate={(inc) => { void startScan(inc.serverId); }}
+            investigateDisabled={scanRunning}
           />
 
           <div className="grid gap-4 lg:grid-cols-2">

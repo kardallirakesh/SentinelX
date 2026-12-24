@@ -9,6 +9,7 @@ import {
   ChevronsUpDown,
   Headphones,
   LayoutGrid,
+  LogOut,
   Plus,
   Server,
   Settings,
@@ -17,7 +18,8 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { useDashboardSocket } from '../hooks/useDashboardSocket';
+import { DashboardSocketProvider, useDashboardSocketContext } from '../hooks/DashboardSocketContext';
+import { ScanTriggerProvider, useScanTrigger } from '../hooks/ScanTriggerContext';
 import type { Server as ServerType } from '../types/contracts';
 
 const mainNavItems = [
@@ -45,10 +47,22 @@ function BrandMark() {
 }
 
 export function Shell() {
+  const { accessToken } = useAuth();
+  return (
+    <DashboardSocketProvider accessToken={accessToken}>
+      <ScanTriggerProvider>
+        <ShellInner />
+      </ScanTriggerProvider>
+    </DashboardSocketProvider>
+  );
+}
+
+function ShellInner() {
   const [collapsed, setCollapsed] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
-  const { accessToken } = useAuth();
-  const { status } = useDashboardSocket(accessToken);
+  const { accessToken, logout } = useAuth();
+  const { status } = useDashboardSocketContext();
+  const { headerState, triggerScan } = useScanTrigger();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -230,6 +244,20 @@ export function Shell() {
             <Headphones className="h-4 w-4 shrink-0" />
             {!collapsed && <span>Notifications</span>}
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              logout();
+              navigate('/login', { replace: true });
+            }}
+            title={collapsed ? 'Logout' : undefined}
+            className={`flex h-9 w-full items-center gap-3 rounded-[8px] px-3 text-[13px] text-[#8E8E9E] hover:bg-[#24161A] hover:text-[#FF8A95] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C4B5FD] ${
+              collapsed ? 'justify-center px-0' : ''
+            }`}
+          >
+            <LogOut className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Logout</span>}
+          </button>
 
           <NavLink
             to="/profile"
@@ -334,11 +362,19 @@ export function Shell() {
             </button>
             <button
               type="button"
-              onClick={() => navigate('/agents')}
-              className="flex h-9 items-center gap-1.5 rounded-[8px] bg-[#CBC0FF] px-4 text-[12.5px] font-semibold text-[#111018] hover:bg-[#DCD3FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C4B5FD]"
+              onClick={() => {
+                if (location.pathname.startsWith('/agents')) {
+                  triggerScan();
+                } else {
+                  navigate('/agents');
+                }
+              }}
+              disabled={location.pathname.startsWith('/agents') && headerState.disabled}
+              title={location.pathname.startsWith('/agents') ? headerState.reason : 'Go to Command Centre'}
+              className="flex h-9 items-center gap-1.5 rounded-[8px] bg-[#CBC0FF] px-4 text-[12.5px] font-semibold text-[#111018] hover:bg-[#DCD3FF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C4B5FD] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <ShieldCheck className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Scan</span>
+              <span className="hidden sm:inline">{location.pathname.startsWith('/agents') && headerState.running ? 'Scanning…' : 'Scan'}</span>
             </button>
           </div>
         </header>
